@@ -1,0 +1,216 @@
+import { ref } from 'vue'
+import { apiRequest, isUnreachable } from '@/api/http'
+
+export interface AuthUser {
+  email: string
+  fullName: string
+  roles: string[]
+  organizationName: string
+}
+
+export interface AuthSession {
+  accessToken: string
+  refreshToken: string
+  accessTokenExpiresAt: string
+  refreshTokenExpiresAt: string
+  user: AuthUser
+}
+
+const SESSION_KEY = 'hodar.session'
+const ACCESS_SKEW_MS = 30_000
+
+export const currentUser = ref<AuthUser | null>(null)
+
+let refreshFlight: Promise<AuthSession | null> | null = null
+let refreshTimer = 0
+let sessionEpoch = 0
+
+function isLive(iso: string | undefined, skew = 0) {
+  if (!iso) {
+    return false
+  }
+  const time = Date.parse(iso)
+  return Number.isFinite(time) && time - skew > Date.now()
+}
+
+function parseSession(raw: string | null): AuthSession | null {
+  if (!raw) {
+    return null
+  }
+
+  try {
+    const session = JSON.parse(raw) as AuthSession
+    if (!session.accessToken || !session.refreshToken || !session.user?.email) {
+      return null
+    }
+    return session
+  } catch {
+    return null
+  }
+}
+
+export function readSession(): AuthSession | null {
+  const stored = parseSession(localStorage.getItem(SESSION_KEY))
+  if (stored) {
+    return stored
+  }
+
+  const legacy = parseSession(sessionStorage.getItem(SESSION_KEY))
+  if (!legacy) {
+    return null
+  }
+
+  localStorage.setItem(SESSION_KEY, JSON.stringify(legacy))
+  sessionStorage.removeItem(SESSION_KEY)
+  return legacy
+}
+
+export function saveSession(session: AuthSession) {
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+  sessionStorage.removeItem(SESSION_KEY)
+  currentUser.value = session.user
+  armRefresh(session)
+}
+
+export function clearSession() {
+  sessionEpoch += 1
+  window.clearTimeout(refreshTimer)
+  refreshTimer = 0
+  localStorage.removeItem(SESSION_KEY)
+  sessionStorage.removeItem(SESSION_KEY)
+  currentUser.value = null
+}
+
+function armRefresh(session: AuthSession) {
+  window.clearTimeout(refreshTimer)
+  const expiresAt = Date.parse(session.accessTokenExpiresAt)
+  const delay = expiresAt - ACCESS_SKEW_MS - Date.now()
+  if (!Number.isFinite(expiresAt) || delay <= 0) {
+    return
+  }
+
+  refreshTimer = window.setTimeout(() => {
+    void tickRefresh()
+  }, delay)
+}
+
+async function tickRefresh() {
+  try {
+    await refreshSession()
+  } catch (error) {
+    if (isUnreachable(error) && readSession()) {
+      refreshTimer = window.setTimeout(() => {
+        void tickRefresh()
+      }, 15_000)
+    }
+  }
+}
+
+export async function refreshSession(): Promise<AuthSession | null> {
+  if (!refreshFlight) {
+    refreshFlight = runRefresh().finally(() => {
+      refreshFlight = null
+    })
+  }
+
+  return refreshFlight
+}
+
+async function runRefresh(): Promise<AuthSession | null> {
+  const session = readSession()
+  const epoch = sessionEpoch
+  if (!session || !isLive(session.refreshTokenExpiresAt)) {
+    clearSession()
+    return null
+  }
+
+  try {
+    const next = await apiRequest<AuthSession>(
+      '/api/auth/refresh',
+      {
+        method: 'POST',
+        body: JSON.stringify({ refreshToken: session.refreshToken }),
+      },
+      { auth: false },
+    )
+    if (epoch !== sessionEpoch) {
+      return null
+    }
+    saveSession(next)
+    return next
+  } catch (error) {
+    if (epoch === sessionEpoch && !isUnreachable(error)) {
+      clearSession()
+    }
+    throw error
+  }
+}
+
+export async function accessToken(): Promise<string | null> {
+  const session = readSession()
+  if (!session) {
+    return null
+  }
+
+  if (isLive(session.accessTokenExpiresAt, ACCESS_SKEW_MS)) {
+    currentUser.value = session.user
+    return session.accessToken
+  }
+
+  if (!isLive(session.refreshTokenExpiresAt)) {
+    clearSession()
+    return null
+  }
+
+  const next = await refreshSession()
+  return next?.accessToken ?? null
+}
+
+export async function restoreSession(): Promise<boolean> {
+  const session = readSession()
+  if (!session || !isLive(session.refreshTokenExpiresAt)) {
+    if (session) {
+      clearSession()
+    }
+    return false
+  }
+
+  currentUser.value = session.user
+  armRefresh(session)
+
+  if (isLive(session.accessTokenExpiresAt, ACCESS_SKEW_MS)) {
+    return true
+  }
+
+  try {
+    await refreshSession()
+    return Boolean(readSession())
+  } catch (error) {
+    if (isUnreachable(error) && isLive(readSession()?.refreshTokenExpiresAt)) {
+      return true
+    }
+    return false
+  }
+}
+
+export async function logout() {
+  const session = readSession()
+  clearSession()
+
+  if (!session?.refreshToken) {
+    return
+  }
+
+  try {
+    await apiRequest(
+      '/api/auth/logout',
+      {
+        method: 'POST',
+        body: JSON.stringify({ refreshToken: session.refreshToken }),
+      },
+      { auth: false },
+    )
+  } catch {
+    // Сессия на клиенте уже закрыта. Повторный выход остаётся безопасным.
+  }
+}

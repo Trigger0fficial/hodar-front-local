@@ -1,0 +1,14 @@
+@mixin adaptiv-font($mobSize, $pcSize, $color: null) {
+  $addSize: $pcSize - $mobSize;
+  $maxWidthDiff: 1280 - 320;
+
+  @if ($color) {
+    color: $color;
+  }
+
+  font-size: clamp(
+    #{$mobSize}px,
+    calc(#{$mobSize}px + #{$addSize} * ((100vw - 320px) / #{$maxWidthDiff})),
+    #{$pcSize}px
+  );
+}
