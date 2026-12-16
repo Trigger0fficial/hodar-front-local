@@ -9,6 +9,7 @@ export interface AuthUser {
 }
 
 export interface AuthSession {
+  provider?: 'platform'
   accessToken: string
   refreshToken: string
   accessTokenExpiresAt: string
@@ -40,7 +41,7 @@ function parseSession(raw: string | null): AuthSession | null {
 
   try {
     const session = JSON.parse(raw) as AuthSession
-    if (!session.accessToken || !session.refreshToken || !session.user?.email) {
+    if (!session.accessToken || (!session.refreshToken && session.provider !== 'platform') || !session.user?.email) {
       return null
     }
     return session
@@ -84,6 +85,10 @@ export function clearSession() {
 function armRefresh(session: AuthSession) {
   window.clearTimeout(refreshTimer)
   const expiresAt = Date.parse(session.accessTokenExpiresAt)
+  if (session.provider === 'platform') {
+    refreshTimer = window.setTimeout(clearSession, Math.max(0, expiresAt - Date.now()))
+    return
+  }
   const delay = expiresAt - ACCESS_SKEW_MS - Date.now()
   if (!Number.isFinite(expiresAt) || delay <= 0) {
     return
@@ -118,6 +123,10 @@ export async function refreshSession(): Promise<AuthSession | null> {
 
 async function runRefresh(): Promise<AuthSession | null> {
   const session = readSession()
+  if (session?.provider === 'platform') {
+    clearSession()
+    return null
+  }
   const epoch = sessionEpoch
   if (!session || !isLive(session.refreshTokenExpiresAt)) {
     clearSession()
@@ -152,7 +161,7 @@ export async function accessToken(): Promise<string | null> {
     return null
   }
 
-  if (isLive(session.accessTokenExpiresAt, ACCESS_SKEW_MS)) {
+  if (isLive(session.accessTokenExpiresAt, session.provider === 'platform' ? 0 : ACCESS_SKEW_MS)) {
     currentUser.value = session.user
     return session.accessToken
   }
@@ -168,6 +177,15 @@ export async function accessToken(): Promise<string | null> {
 
 export async function restoreSession(): Promise<boolean> {
   const session = readSession()
+  if (session?.provider === 'platform') {
+    if (!isLive(session.accessTokenExpiresAt)) {
+      clearSession()
+      return false
+    }
+    currentUser.value = session.user
+    armRefresh(session)
+    return true
+  }
   if (!session || !isLive(session.refreshTokenExpiresAt)) {
     if (session) {
       clearSession()

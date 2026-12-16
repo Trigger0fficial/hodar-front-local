@@ -1,254 +1,269 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { Attention, CloseWifi, Plus, Write } from '@icon-park/vue-next'
-import {
-  allowPlanModel,
-  createLicensePlan,
-  listCatalogModels,
-  listLicensePlans,
-  updatePlanLimits,
-  type CatalogModel,
-  type LicensePlan,
-} from '@/api/customers'
-import { formatGrouped, numericDigits } from '@/format-number'
-import { isUnreachable, NETWORK_MESSAGE } from '@/api/http'
-import AppButton from '@/components/ui/AppButton.vue'
-import AppDrawer from '@/components/ui/AppDrawer.vue'
-import AppIcon from '@/components/ui/AppIcon.vue'
-import AppSelect from '@/components/ui/AppSelect.vue'
-import AppSwitch from '@/components/ui/AppSwitch.vue'
-import AppTextArea from '@/components/ui/AppTextArea.vue'
-import AppTextField from '@/components/ui/AppTextField.vue'
+import { onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { Cube } from '@icon-park/vue-next'
+import AppDetailState from '@/components/ui/AppDetailState.vue'
+import { platform, platformError, type Plan, type PlanModel } from '@/api/platform'
+import AdminList from '@/components/admin/AdminList.vue'
+import AdminStatus from '@/components/admin/AdminStatus.vue'
+import { useAdminList } from '@/components/admin/useAdminList'
+import { integer, numberRule, optional, useAdminValidation, uuidPattern } from '@/components/admin/validation'
+import { AppButton, AppDrawer, AppIcon, AppSwitch, AppTextArea, AppTextField } from '@/components/ui'
 
-const plans = ref<LicensePlan[]>([])
-const models = ref<CatalogModel[]>([])
-const loading = ref(true)
-const loadError = ref('')
-const open = ref(false)
-const selected = ref<LicensePlan | null>(null)
-const editing = ref(false)
-const pending = ref(false)
-const formError = ref('')
-const fieldErrors = reactive<Record<string, string>>({})
-const form = reactive({
-  name: '',
-  description: '',
-  maxVenues: '1',
-  maxEmployeesPerVenue: '20',
-  price: '0',
-  durationDays: '30',
-  active: true,
-  modelId: '',
+const route = useRoute()
+const list = useAdminList(platform.plans, item => item.name)
+onMounted(() => {
+  if (typeof route.query.plan === 'string' && uuidPattern.test(route.query.plan)) void open(route.query.plan)
 })
+const { byId, rows, loading, error: listError } = list
+const columns = [
+  { label: 'Тариф' }, { label: 'Цена', numeric: true }, { label: 'Срок', numeric: true },
+  { label: 'Заведения', numeric: true }, { label: 'Сотрудников на заведение', numeric: true }, { label: 'Статус' },
+]
 
-const modelOptions = computed(() => models.value.map((model) => ({ value: model.id, label: model.name })))
+const initial = {
+  name: '', description: '', price: '', currency: 'RUB', durationDays: '',
+  maxVenues: '', maxEmployeesPerVenue: '', maxCameras: '', videoRetentionDays: '',
+}
+const form = reactive({ ...initial })
+const active = ref(true)
+const validation = useAdminValidation(form)
+validation.rules.set('name', value => value ? '' : 'Укажите название тарифа.')
+validation.rules.set('price', numberRule(0))
+for (const key of ['durationDays', 'maxVenues', 'maxEmployeesPerVenue'] as const) {
+  validation.rules.set(key, numberRule(1))
+}
+for (const key of ['maxCameras', 'videoRetentionDays'] as const) {
+  validation.rules.set(key, numberRule(1, false))
+}
+const limitsFields = [
+  { key: 'maxVenues', label: 'Заведения' },
+  { key: 'maxEmployeesPerVenue', label: 'Сотрудников на заведение' },
+] as const
+const otherNumbers = [
+  { key: 'maxCameras', label: 'Камеры' },
+  { key: 'videoRetentionDays', label: 'Хранение видео, дней' },
+] as const
+const limits = reactive({ maxVenues: '', maxEmployeesPerVenue: '' })
+const limitsValidation = useAdminValidation(limits)
+for (const field of limitsFields) limitsValidation.rules.set(field.key, numberRule(1))
+const modelForm = reactive({ uuid: '' })
+const modelValidation = useAdminValidation(modelForm)
+modelValidation.rules.set('uuid', value => uuidPattern.test(value) ? '' : 'Введите корректный UUID модели.')
 
-function money(value: number) {
-  return new Intl.NumberFormat('ru-RU').format(value)
+const mode = ref<'create' | 'detail' | null>(null)
+const plan = ref<Plan>()
+const models = ref<PlanModel[]>([])
+const pending = ref(false)
+const detailLoading = ref(false)
+const editing = ref(false)
+const error = ref('')
+const notice = ref('')
+let detailRequest = 0
+const quantity = new Intl.NumberFormat('ru-RU')
+
+function money(item?: Plan) {
+  if (!item) return '—'
+  return quantity.format(item.price) + ' ' + (item.currency === 'RUB' ? '₽' : item.currency)
 }
 
-function attachedModels(plan: LicensePlan) {
-  return (plan.models ?? [])
-    .map((item) => models.value.find((model) => model.id === item.modelCatalogItem?.id)?.name)
-    .filter((name): name is string => Boolean(name))
+function start() {
+  detailRequest++
+  Object.assign(form, initial)
+  validation.reset()
+  active.value = true
+  error.value = ''
+  mode.value = 'create'
 }
 
-function resetForm() {
-  form.name = ''
-  form.description = ''
-  form.maxVenues = '1'
-  form.maxEmployeesPerVenue = '20'
-  form.price = '0'
-  form.durationDays = '30'
-  form.active = true
-  form.modelId = ''
-  formError.value = ''
-  Object.keys(fieldErrors).forEach((key) => delete fieldErrors[key])
-}
-
-function fill(plan: LicensePlan) {
-  form.name = plan.name
-  form.description = plan.description ?? ''
-  form.maxVenues = formatGrouped(String(plan.maxVenues || 0))
-  form.maxEmployeesPerVenue = formatGrouped(String(plan.maxEmployeesPerVenue || 0))
-  form.price = formatGrouped(String(plan.price))
-  form.durationDays = formatGrouped(String(plan.durationDays))
-  form.active = plan.isActive
-  form.modelId = ''
-}
-
-function openCreate() {
-  selected.value = null
-  editing.value = true
-  resetForm()
-  open.value = true
-}
-
-function openPlan(plan: LicensePlan) {
-  selected.value = plan
+async function open(id: string) {
+  const request = ++detailRequest
+  plan.value = byId.value.get(id)
+  models.value = []
   editing.value = false
-  fill(plan)
-  formError.value = ''
-  open.value = true
-}
-
-function validate() {
-  if (selected.value) {
-    fieldErrors.maxVenues = Number(numericDigits(form.maxVenues)) >= 1 ? '' : 'Нужно хотя бы одно заведение.'
-    fieldErrors.maxEmployeesPerVenue = Number(numericDigits(form.maxEmployeesPerVenue)) >= 1 ? '' : 'Нужен хотя бы один сотрудник.'
-    return !fieldErrors.maxVenues && !fieldErrors.maxEmployeesPerVenue
-  }
-  fieldErrors.name = form.name.trim() ? '' : 'Укажите название.'
-  fieldErrors.maxVenues = Number(numericDigits(form.maxVenues)) >= 1 ? '' : 'Нужно хотя бы одно заведение.'
-  fieldErrors.maxEmployeesPerVenue = Number(numericDigits(form.maxEmployeesPerVenue)) >= 1 ? '' : 'Нужен хотя бы один сотрудник.'
-  fieldErrors.durationDays = Number(numericDigits(form.durationDays)) >= 1 ? '' : 'Укажите срок в днях.'
-  return !fieldErrors.name && !fieldErrors.maxVenues && !fieldErrors.maxEmployeesPerVenue && !fieldErrors.durationDays
-}
-
-async function load() {
-  loading.value = true
-  loadError.value = ''
+  error.value = ''
+  notice.value = ''
+  modelForm.uuid = ''
+  modelValidation.reset()
+  mode.value = 'detail'
+  detailLoading.value = true
   try {
-    const [planList, modelList] = await Promise.all([listLicensePlans(), listCatalogModels()])
-    plans.value = planList
-    models.value = modelList
-  } catch (error) {
-    loadError.value = isUnreachable(error) ? NETWORK_MESSAGE : 'Не удалось загрузить тарифы.'
+    const [current, attached] = await Promise.all([platform.plan(id), platform.models(id)])
+    if (request !== detailRequest) return
+    plan.value = current
+    models.value = attached
+  } catch (issue) {
+    if (request === detailRequest) error.value = platformError(issue, 'Не удалось загрузить тариф и его модели.')
   } finally {
-    loading.value = false
+    if (request === detailRequest) detailLoading.value = false
   }
 }
 
-async function save() {
-  formError.value = ''
-  if (!validate()) return
+function close() {
+  if (pending.value) return
+  detailRequest++
+  mode.value = null
+}
+
+async function run(action: () => Promise<void>, fallback: string) {
+  if (pending.value) return
+  error.value = ''
+  notice.value = ''
   pending.value = true
   try {
-    if (selected.value) {
-      await updatePlanLimits(selected.value.id, {
-        maxVenues: Number(numericDigits(form.maxVenues)),
-        maxEmployeesPerVenue: Number(numericDigits(form.maxEmployeesPerVenue)),
-      })
-      const already = selected.value.models?.some((item) => item.modelCatalogItem?.id === form.modelId)
-      if (form.modelId && !already) await allowPlanModel(selected.value.id, form.modelId)
-    } else {
-      const plan = await createLicensePlan({
-        name: form.name.trim(),
-        description: form.description.trim() || undefined,
-        maxVenues: Number(numericDigits(form.maxVenues)),
-        maxEmployeesPerVenue: Number(numericDigits(form.maxEmployeesPerVenue)),
-        price: Number(numericDigits(form.price) || '0'),
-        currency: 'RUB',
-        durationDays: Number(numericDigits(form.durationDays)),
-        isActive: form.active,
-      })
-      if (form.modelId) await allowPlanModel(plan.id, form.modelId)
-    }
-    open.value = false
-    await load()
-  } catch (error) {
-    formError.value = isUnreachable(error) ? NETWORK_MESSAGE : 'Не удалось сохранить тариф.'
+    await action()
+  } catch (issue) {
+    error.value = platformError(issue, fallback)
   } finally {
     pending.value = false
   }
 }
 
-onMounted(load)
+function create() {
+  if (!validation.valid()) return
+  return run(async () => {
+    const result = await platform.createPlan({
+      name: form.name.trim(), description: optional(form.description), price: integer(form.price),
+      currency: optional(form.currency.toUpperCase()), durationDays: integer(form.durationDays),
+      maxVenues: integer(form.maxVenues), maxEmployeesPerVenue: integer(form.maxEmployeesPerVenue),
+      maxCameras: form.maxCameras ? integer(form.maxCameras) : undefined,
+      videoRetentionDays: form.videoRetentionDays ? integer(form.videoRetentionDays) : undefined,
+      isActive: active.value,
+    })
+    list.store(result)
+    void open(result.id)
+  }, 'Не удалось создать тариф. Проверьте поля.')
+}
+
+function editLimits() {
+  if (!plan.value) return
+  limits.maxVenues = plan.value.maxVenues == null ? '' : String(plan.value.maxVenues)
+  limits.maxEmployeesPerVenue = plan.value.maxEmployeesPerVenue == null ? '' : String(plan.value.maxEmployeesPerVenue)
+  limitsValidation.reset()
+  editing.value = true
+}
+
+function saveLimits() {
+  const id = plan.value?.id
+  if (!id || !limitsValidation.valid()) return
+  return run(async () => {
+    const result = await platform.updateLimits(id, {
+      maxVenues: integer(limits.maxVenues), maxEmployeesPerVenue: integer(limits.maxEmployeesPerVenue),
+    })
+    plan.value = result
+    list.store(result)
+    editing.value = false
+    notice.value = 'Лимиты сохранены.'
+  }, 'Не удалось сохранить лимиты тарифа.')
+}
+
+function attach() {
+  const id = plan.value?.id
+  if (!id || !modelValidation.valid()) return
+  return run(async () => {
+    const added = await platform.attach(id, modelForm.uuid.trim())
+    if (!models.value.some(model => model.id === added.id)) models.value = [...models.value, added]
+    modelForm.uuid = ''
+    modelValidation.reset()
+    notice.value = 'Модель подключена к тарифу.'
+  }, 'Не удалось подключить модель. Проверьте UUID и статус модели.')
+}
+
+function check(model: PlanModel) {
+  const id = plan.value?.id
+  if (!id) return
+  return run(async () => {
+    notice.value = await platform.check(id, model.modelCatalogItem.id)
+      ? 'Модель подключена к тарифу.'
+      : 'Модель не подключена к тарифу.'
+  }, 'Не удалось проверить подключение модели.')
+}
 </script>
 
 <template>
-  <section class="catalog">
-    <header class="catalog__header">
-      <div>
-        <p class="catalog__kicker">Каталог</p>
-        <h1>Тарифы</h1>
-      </div>
-      <AppButton @click="openCreate">
-        <AppIcon :icon="Plus" size="sm" />
-        Добавить тариф
-      </AppButton>
-    </header>
+  <AdminList title="Тарифы" action="Создать тариф" empty="Тарифов пока нет" :columns="columns" :rows="rows"
+    :loading="loading" :error="listError" @create="start" @select="open" @retry="list.load">
+    <template #cells="{ id }">
+      <td>{{ byId.get(id)?.name }}</td>
+      <td class="admin-number">{{ money(byId.get(id)) }}</td>
+      <td class="admin-number">{{ byId.get(id)?.durationDays }} дн.</td>
+      <td class="admin-number">{{ byId.get(id)?.maxVenues ?? '—' }}</td>
+      <td class="admin-number">{{ byId.get(id)?.maxEmployeesPerVenue ?? '—' }}</td>
+      <td><AdminStatus :label="byId.get(id)?.isActive ? 'Активен' : 'Неактивен'" :state="byId.get(id)?.isActive ? 'active' : 'inactive'" /></td>
+    </template>
+  </AdminList>
 
-    <div class="catalog__sheet">
-      <p v-if="loading" class="catalog__state">Загружаем тарифы…</p>
-      <p v-else-if="loadError" class="app-alert" :class="{ 'app-alert--warn': loadError === NETWORK_MESSAGE }" role="alert">
-        <AppIcon :icon="loadError === NETWORK_MESSAGE ? CloseWifi : Attention" size="sm" />
-        <span>{{ loadError }}</span>
-      </p>
-      <p v-else-if="!plans.length" class="catalog__state">Тарифов пока нет. Добавьте первый.</p>
-      <table v-else>
-        <thead>
-          <tr>
-            <th>Название</th>
-            <th>Цена</th>
-            <th>Заведения</th>
-            <th>Сотрудники</th>
-            <th>Срок</th>
-            <th>Статус</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="plan in plans" :key="plan.id" class="catalog__row" @click="openPlan(plan)">
-            <td>
-              <strong>{{ plan.name }}</strong>
-              <span v-if="attachedModels(plan).length" class="catalog__meta">{{ attachedModels(plan).join(', ') }}</span>
-            </td>
-            <td>{{ money(plan.price) }} ₽</td>
-            <td>{{ plan.maxVenues || 0 }}</td>
-            <td>{{ plan.maxEmployeesPerVenue || 0 }}</td>
-            <td>{{ plan.durationDays }} дн.</td>
-            <td>
-              <span class="catalog__status" :data-on="plan.isActive">{{ plan.isActive ? 'Активен' : 'Неактивен' }}</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+  <AppDrawer admin :open="mode !== null" :title="mode === 'create' ? 'Новый тариф' : plan?.name || 'Тариф'" @close="close">
+    <form v-if="mode === 'create'" id="admin-plan" class="admin-form" novalidate @submit.prevent="create">
+      <section class="admin-block">
+        <AppTextField v-model="form.name" label="Название" name="name" required maxlength="150" :error="validation.error('name')" @blur="validation.touch('name')" />
+        <AppTextArea v-model="form.description" label="Описание" name="description" :rows="3" />
+        <div class="admin-grid admin-grid--pricing">
+          <AppTextField v-model="form.price" label="Цена" name="price" mask="grouped" inputmode="numeric" required :error="validation.error('price')" @blur="validation.touch('price')" />
+          <AppTextField v-model="form.currency" label="Валюта" name="currency" maxlength="10" placeholder="RUB" />
+          <AppTextField v-model="form.durationDays" label="Срок" name="durationDays" mask="grouped" inputmode="numeric" required :error="validation.error('durationDays')" @blur="validation.touch('durationDays')">
+            <template #trailing>дней</template>
+          </AppTextField>
+        </div>
+      </section>
+      <section class="admin-block">
+        <h3>Лимиты</h3>
+        <div class="admin-grid">
+          <AppTextField v-for="field in limitsFields" :key="field.key" v-model="form[field.key]" :label="field.label" :name="field.key" required mask="grouped" inputmode="numeric" :error="validation.error(field.key)" @blur="validation.touch(field.key)" />
+          <AppTextField v-for="field in otherNumbers" :key="field.key" v-model="form[field.key]" :label="field.label" :name="field.key" placeholder="Не указано" mask="grouped" inputmode="numeric" :error="validation.error(field.key)" @blur="validation.touch(field.key)" />
+        </div>
+        <AppSwitch v-model="active" label="Тариф активен" name="isActive" />
+      </section>
+    </form>
+    <div v-else-if="plan" class="admin-form">
+      <section class="admin-block">
+        <div class="admin-inline admin-summary">
+          <AdminStatus :label="plan.isActive ? 'Активен' : 'Неактивен'" :state="plan.isActive ? 'active' : 'inactive'" />
+          <span>{{ money(plan) }}</span><span>{{ plan.durationDays }} дн.</span>
+        </div>
+        <p v-if="plan.description" class="admin-hint">{{ plan.description }}</p>
+        <p class="admin-hint">Цена и срок задаются при создании тарифа. Для другой цены или срока создайте новый тариф.</p>
+      </section>
+      <section class="admin-block">
+        <h3>Лимиты</h3>
+        <dl class="admin-data">
+          <template v-if="!editing">
+            <dt>Заведения</dt><dd>{{ plan.maxVenues ?? '—' }}</dd>
+            <dt>Сотрудников на заведение</dt><dd>{{ plan.maxEmployeesPerVenue ?? '—' }}</dd>
+          </template>
+          <dt>Камеры</dt><dd>{{ plan.maxCameras ?? '—' }}</dd>
+          <dt>Хранение видео</dt><dd>{{ plan.videoRetentionDays == null ? '—' : plan.videoRetentionDays + ' дн.' }}</dd>
+        </dl>
+        <form v-if="editing" class="admin-form" novalidate @submit.prevent="saveLimits">
+          <AppTextField v-for="field in limitsFields" :key="field.key" v-model="limits[field.key]" :label="field.label" :name="field.key" required mask="grouped" inputmode="numeric" :error="limitsValidation.error(field.key)" @blur="limitsValidation.touch(field.key)" />
+          <div class="dialog-actions">
+            <AppButton class="action-back" variant="white" :disabled="pending" @click="editing = false">Отмена</AppButton>
+            <AppButton type="submit" :loading="pending">Сохранить лимиты</AppButton>
+          </div>
+        </form>
+        <AppButton v-else variant="white" class="admin-section-action" :disabled="detailLoading || pending" @click="editLimits">Изменить лимиты</AppButton>
+      </section>
+      <section class="admin-block">
+        <h3>Модели тарифа</h3>
+        <p v-if="models.length" class="admin-hint">Подключённую модель сейчас нельзя отвязать от тарифа.</p>
+        <p v-if="detailLoading" class="admin-hint">Загрузка моделей…</p>
+        <AppDetailState v-else-if="!models.length && !error" :icon="Cube" title="Модели ещё не подключены"
+          :description="plan.isActive ? 'Укажите UUID модели, чтобы подключить её к тарифу.' : undefined" compact />
+        <div v-for="model in models" :key="model.id" class="admin-inline admin-model-row">
+          <span class="admin-cell"><AppIcon :icon="Cube" size="md" />{{ model.modelCatalogItem.name }}</span>
+          <AppButton variant="white" size="sm" :disabled="pending" @click="check(model)">Проверить</AppButton>
+        </div>
+        <form class="admin-form admin-form--model" novalidate @submit.prevent="attach">
+          <AppTextField v-model="modelForm.uuid" label="UUID модели" name="modelId" maxlength="36" placeholder="Введите UUID модели" :error="modelValidation.error('uuid')" @blur="modelValidation.touch('uuid')" />
+          <AppButton type="submit" :loading="pending" :disabled="detailLoading || !plan.isActive">Подключить модель</AppButton>
+        </form>
+      </section>
     </div>
-
-    <AppDrawer :open="open" :title="selected ? 'Тариф' : 'Новый тариф'" @close="open = false">
-      <template v-if="selected" #tools>
-        <button type="button" class="entity-pen" :data-on="editing" aria-label="Редактировать" @click="editing = !editing">
-          <AppIcon :icon="Write" size="md" />
-        </button>
-      </template>
-      <p v-if="formError" class="app-alert" :class="{ 'app-alert--warn': formError === NETWORK_MESSAGE }" role="alert">
-        <AppIcon :icon="formError === NETWORK_MESSAGE ? CloseWifi : Attention" size="sm" />
-        <span>{{ formError }}</span>
-      </p>
-      <div class="entity-fold" :data-open="editing || !selected">
-        <div class="entity-fold__clip">
-          <article v-if="selected" class="entity-card">
-            <span>{{ money(selected.price) }} ₽</span>
-            <strong>{{ selected.name }}</strong>
-            <small>{{ selected.maxVenues || 0 }} заведений · {{ selected.maxEmployeesPerVenue || 0 }} сотрудников · {{ selected.durationDays }} дней</small>
-            <em :data-on="selected.isActive">{{ selected.isActive ? 'Активен' : 'Неактивен' }}</em>
-            <small v-if="attachedModels(selected).length">{{ attachedModels(selected).join(', ') }}</small>
-          </article>
-        </div>
-        <div class="entity-fold__clip">
-          <form class="entity-fields" novalidate @submit.prevent="save">
-            <template v-if="!selected">
-              <AppTextField v-model="form.name" label="Название" name="planName" required :error="fieldErrors.name" @blur="validate()" />
-              <AppTextArea v-model="form.description" label="Описание" name="planDescription" />
-              <AppTextField v-model="form.price" label="Цена, ₽" name="price" mask="grouped" inputmode="numeric" />
-              <AppTextField v-model="form.durationDays" label="Срок, дней" name="durationDays" required mask="grouped" inputmode="numeric" :error="fieldErrors.durationDays" @blur="validate()" />
-              <AppSwitch v-model="form.active" name="planActive" label="Тариф активен" hint="По неактивному тарифу лицензия не выпускается." />
-            </template>
-            <p v-else class="entity-note">Название, цена и срок у уже созданного тарифа не меняются. Можно обновить лимиты и подключить модель.</p>
-            <AppTextField v-model="form.maxVenues" label="Заведений" name="maxVenues" required mask="grouped" inputmode="numeric" :error="fieldErrors.maxVenues" @blur="validate()" />
-            <AppTextField v-model="form.maxEmployeesPerVenue" label="Сотрудников в заведении" name="maxEmployees" required mask="grouped" inputmode="numeric" :error="fieldErrors.maxEmployeesPerVenue" @blur="validate()" />
-            <AppSelect v-model="form.modelId" label="Модель" name="planModel" :options="modelOptions" placeholder="Не подключать" />
-          </form>
-        </div>
-      </div>
-      <template #footer>
-        <div class="entity-actions">
-          <AppButton variant="white" type="button" :disabled="pending" @click="open = false">Отмена</AppButton>
-          <AppButton type="button" :loading="pending" :disabled="pending || (!editing && Boolean(selected))" @click="save">
-            {{ pending ? 'Сохраняем…' : selected ? 'Сохранить' : 'Создать' }}
-          </AppButton>
-        </div>
-      </template>
-    </AppDrawer>
-  </section>
+    <p v-if="error" class="admin-feedback" role="alert">{{ error }}</p>
+    <p v-if="notice" class="admin-feedback" role="status">{{ notice }}</p>
+    <template v-if="mode === 'create'" #footer>
+      <AppButton class="action-back" variant="white" :disabled="pending" @click="close">Отмена</AppButton>
+      <AppButton type="submit" form="admin-plan" :loading="pending">Создать тариф</AppButton>
+    </template>
+  </AppDrawer>
 </template>

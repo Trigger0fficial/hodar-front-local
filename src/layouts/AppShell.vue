@@ -4,12 +4,11 @@ import { RouterLink, RouterView, useRouter } from 'vue-router'
 import {
   Agreement,
   BuildingOne,
-  Home,
   IdCard,
   Logout,
   Peoples,
   Permissions,
-  Robot,
+  Cube,
   Setting,
   Ticket,
   User,
@@ -25,17 +24,17 @@ const accountOpen = ref(false)
 const accountRef = ref<HTMLElement | null>(null)
 
 const adminLinks = [
-  { name: 'home', label: 'Основное', icon: Home },
   { name: 'organizations', label: 'Организации', icon: BuildingOne },
-  { name: 'models', label: 'ИИ Модели', icon: Robot },
   { name: 'tariffs', label: 'Тарифы', icon: Ticket },
   { name: 'licenses', label: 'Лицензии', icon: Agreement },
+  { name: 'models', label: 'ИИ-модели', icon: Cube },
 ]
 
 const organizationLinks = [
   { name: 'organization', label: 'Организация', icon: BuildingOne },
   { name: 'employees', label: 'Сотрудники', icon: Peoples },
   { name: 'roles', label: 'Роли и права', icon: Permissions },
+  { name: 'organization-plan', label: 'Тариф и модель', icon: Ticket },
 ]
 
 const user = computed(() => currentUser.value)

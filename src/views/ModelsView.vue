@@ -1,202 +1,132 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { Attention, CloseWifi, Plus, Write } from '@icon-park/vue-next'
-import { listCatalogModels, syncCatalogModel, type CatalogModel } from '@/api/customers'
-import { isUnreachable, NETWORK_MESSAGE } from '@/api/http'
-import AppButton from '@/components/ui/AppButton.vue'
-import AppDrawer from '@/components/ui/AppDrawer.vue'
-import AppIcon from '@/components/ui/AppIcon.vue'
-import AppSwitch from '@/components/ui/AppSwitch.vue'
-import AppTextArea from '@/components/ui/AppTextArea.vue'
-import AppTextField from '@/components/ui/AppTextField.vue'
+import { computed, onMounted, ref } from 'vue'
+import { Cube, Right } from '@icon-park/vue-next'
+import { platform, platformError, type CatalogModel, type Plan, type PlanModel } from '@/api/platform'
+import { AppButton, AppDrawer, AppIcon, AppSelect } from '@/components/ui'
+import AdminStatus from '@/components/admin/AdminStatus.vue'
+import ModelAttachDrawer from '@/components/admin/ModelAttachDrawer.vue'
+import AppDetailState from '@/components/ui/AppDetailState.vue'
 
-const models = ref<CatalogModel[]>([])
+const plans = ref<Plan[]>([])
+const links = ref<{ plan: Plan; link: PlanModel }[]>([])
+const filter = ref('all')
 const loading = ref(true)
-const loadError = ref('')
-const open = ref(false)
-const selected = ref<CatalogModel | null>(null)
-const editing = ref(false)
-const pending = ref(false)
-const formError = ref('')
-const fieldErrors = reactive<Record<string, string>>({})
-const form = reactive({
-  externalModelId: '',
-  name: '',
-  architecture: '',
-  purpose: '',
-  description: '',
-  active: true,
+const error = ref('')
+const selectedId = ref('')
+const attaching = ref(false)
+const fromDetail = ref(false)
+const notice = ref('')
+const options = computed(() => [{ value: 'all', label: 'Все тарифы' }, ...plans.value.map(plan => ({ value: plan.id, label: plan.name }))])
+const models = computed(() => {
+  const result = new Map<string, { model: CatalogModel; plans: Plan[] }>()
+  for (const { plan, link } of links.value) {
+    const model = link.modelCatalogItem
+    const existing = result.get(model.id)
+    if (existing) existing.plans.push(plan)
+    else result.set(model.id, { model, plans: [plan] })
+  }
+  return result
 })
-
-function resetForm() {
-  form.externalModelId = ''
-  form.name = ''
-  form.architecture = ''
-  form.purpose = ''
-  form.description = ''
-  form.active = true
-  formError.value = ''
-  Object.keys(fieldErrors).forEach((key) => delete fieldErrors[key])
-}
-
-function fill(model: CatalogModel) {
-  form.externalModelId = model.externalModelId
-  form.name = model.name
-  form.architecture = model.architecture
-  form.purpose = model.purpose ?? ''
-  form.description = model.description ?? ''
-  form.active = model.status === 'active'
-}
-
-function openCreate() {
-  selected.value = null
-  editing.value = true
-  resetForm()
-  open.value = true
-}
-
-function openModel(model: CatalogModel) {
-  selected.value = model
-  editing.value = false
-  fill(model)
-  formError.value = ''
-  open.value = true
-}
-
-function validate() {
-  fieldErrors.externalModelId = form.externalModelId.trim() ? '' : 'Укажите внешний код.'
-  fieldErrors.name = form.name.trim() ? '' : 'Укажите название.'
-  fieldErrors.architecture = form.architecture.trim() ? '' : 'Укажите тип модели.'
-  return !fieldErrors.externalModelId && !fieldErrors.name && !fieldErrors.architecture
-}
+const rows = computed(() => [...models.value.values()].filter(item => filter.value === 'all' || item.plans.some(plan => plan.id === filter.value)))
+const selected = computed(() => models.value.get(selectedId.value))
+const violationTypes = computed(() => selected.value?.model.violationTypes?.filter(item => item.isAvailable !== false) ?? [])
 
 async function load() {
   loading.value = true
-  loadError.value = ''
+  error.value = ''
   try {
-    models.value = await listCatalogModels()
-  } catch (error) {
-    loadError.value = isUnreachable(error) ? NETWORK_MESSAGE : 'Не удалось загрузить модели.'
+    plans.value = await platform.plans()
+    links.value = (await Promise.all(plans.value.map(async plan =>
+      (await platform.models(plan.id)).map(link => ({ plan, link })),
+    ))).flat()
+  } catch (issue) {
+    error.value = platformError(issue, 'Не удалось загрузить модели тарифов.')
   } finally {
     loading.value = false
   }
 }
 
-async function save() {
-  formError.value = ''
-  if (!validate()) return
-  pending.value = true
-  try {
-    await syncCatalogModel({
-      externalModelId: (selected.value?.externalModelId || form.externalModelId).trim(),
-      name: form.name.trim(),
-      architecture: form.architecture.trim(),
-      purpose: form.purpose.trim() || undefined,
-      description: form.description.trim() || undefined,
-      status: form.active ? 'active' : 'inactive',
-      syncedAt: new Date().toISOString(),
-    })
-    open.value = false
-    await load()
-  } catch (error) {
-    formError.value = isUnreachable(error) ? NETWORK_MESSAGE : 'Не удалось сохранить модель.'
-  } finally {
-    pending.value = false
-  }
+function openAttach(detail = false) {
+  fromDetail.value = detail
+  notice.value = ''
+  attaching.value = true
+}
+
+function attached(plan: Plan, link: PlanModel) {
+  links.value = [...links.value.filter(item => item.link.id !== link.id), { plan, link }]
+  if (filter.value !== 'all') filter.value = plan.id
+  attaching.value = false
+  notice.value = 'Модель подключена к тарифу «' + plan.name + '».'
 }
 
 onMounted(load)
 </script>
 
 <template>
-  <section class="catalog">
-    <header class="catalog__header">
-      <div>
-        <p class="catalog__kicker">Каталог</p>
-        <h1>ИИ Модели</h1>
-      </div>
-      <AppButton @click="openCreate">
-        <AppIcon :icon="Plus" size="sm" />
-        Добавить модель
-      </AppButton>
+  <section class="admin-page">
+    <header class="admin-model-heading">
+      <h1>ИИ-модели</h1>
+      <p>Модели, подключённые к тарифам</p>
     </header>
-
-    <div class="catalog__sheet">
-      <p v-if="loading" class="catalog__state">Загружаем модели…</p>
-      <p v-else-if="loadError" class="app-alert" :class="{ 'app-alert--warn': loadError === NETWORK_MESSAGE }" role="alert">
-        <AppIcon :icon="loadError === NETWORK_MESSAGE ? CloseWifi : Attention" size="sm" />
-        <span>{{ loadError }}</span>
-      </p>
-      <p v-else-if="!models.length" class="catalog__state">Моделей пока нет. Добавьте первую.</p>
-      <table v-else>
-        <thead>
-          <tr>
-            <th>Название</th>
-            <th>Тип</th>
-            <th>Назначение</th>
-            <th>Статус</th>
-          </tr>
-        </thead>
+    <div class="admin-model-toolbar">
+      <AppSelect v-model="filter" label="Тариф" name="modelPlanFilter" :options="options" />
+      <AppButton :disabled="loading || !plans.some(plan => plan.isActive)" @click="openAttach()">Подключить к тарифу</AppButton>
+    </div>
+    <p v-if="notice" class="admin-feedback" role="status">{{ notice }}</p>
+    <div v-if="loading || error || !rows.length" class="admin-page__state">
+      <p v-if="loading" role="status">Загрузка моделей…</p>
+      <template v-else-if="error"><p role="alert">{{ error }}</p><AppButton variant="white" @click="load">Повторить</AppButton></template>
+      <AppDetailState v-else :icon="Cube" title="Подключённых моделей пока нет" compact />
+    </div>
+    <div v-else class="admin-table">
+      <table>
+        <thead><tr><th scope="col">Модель</th><th scope="col">Архитектура</th><th scope="col">Тарифы</th><th scope="col">Статус</th></tr></thead>
         <tbody>
-          <tr v-for="model in models" :key="model.id" class="catalog__row" @click="openModel(model)">
-            <td>
-              <strong>{{ model.name }}</strong>
-              <span class="catalog__meta">{{ model.externalModelId }}</span>
-            </td>
+          <tr v-for="{ model, plans: attachedPlans } in rows" :key="model.id" @click="selectedId = model.id">
+            <td><button class="admin-model-open admin-cell" type="button" @click.stop="selectedId = model.id">
+              <AppIcon :icon="Cube" size="lg" />
+              <span>{{ model.name }}<small>{{ model.externalModelId }}</small></span>
+            </button></td>
             <td>{{ model.architecture }}</td>
-            <td>{{ model.purpose || 'Не указано' }}</td>
-            <td>
-              <span class="catalog__status" :data-on="model.status === 'active'">
-                {{ model.status === 'active' ? 'Активна' : 'Неактивна' }}
-              </span>
-            </td>
+            <td>{{ attachedPlans.map(plan => plan.name).join(', ') }}</td>
+            <td><AdminStatus :state="model.status === 'active' ? 'active' : 'inactive'" :label="model.status === 'active' ? 'Активна' : 'Неактивна'" /></td>
           </tr>
         </tbody>
       </table>
     </div>
-
-    <AppDrawer :open="open" :title="selected ? 'Модель' : 'Новая модель'" @close="open = false">
-      <template v-if="selected" #tools>
-        <button type="button" class="entity-pen" :data-on="editing" :aria-label="editing ? 'Свернуть' : 'Редактировать'" @click="editing = !editing">
-          <AppIcon :icon="Write" size="md" />
-        </button>
-      </template>
-      <p v-if="formError" class="app-alert" :class="{ 'app-alert--warn': formError === NETWORK_MESSAGE }" role="alert">
-        <AppIcon :icon="formError === NETWORK_MESSAGE ? CloseWifi : Attention" size="sm" />
-        <span>{{ formError }}</span>
-      </p>
-      <div class="entity-fold" :data-open="editing || !selected">
-        <div class="entity-fold__clip">
-          <div class="entity-fold__panel">
-            <article v-if="selected" class="entity-card">
-              <span>{{ selected.architecture }}</span>
-              <strong>{{ selected.name }}</strong>
-              <small>{{ selected.purpose || 'Назначение не указано' }}</small>
-              <em :data-on="selected.status === 'active'">{{ selected.status === 'active' ? 'Активна' : 'Неактивна' }}</em>
-            </article>
-          </div>
-        </div>
-        <div class="entity-fold__clip">
-          <form class="entity-fields" novalidate @submit.prevent="save">
-            <AppTextField v-if="!selected" v-model="form.externalModelId" label="Внешний код" name="externalModelId" required :error="fieldErrors.externalModelId" @blur="validate()" />
-            <p v-else class="entity-note">Код {{ selected.externalModelId }}</p>
-            <AppTextField v-model="form.name" label="Название" name="modelName" required :error="fieldErrors.name" @blur="validate()" />
-            <AppTextField v-model="form.architecture" label="Тип модели" name="architecture" required :error="fieldErrors.architecture" @blur="validate()" />
-            <AppTextField v-model="form.purpose" label="Назначение" name="purpose" />
-            <AppTextArea v-model="form.description" label="Описание" name="description" />
-            <AppSwitch v-model="form.active" name="modelActive" label="Модель активна" hint="В тариф попадает только активная модель." />
-          </form>
-        </div>
-      </div>
-      <template #footer>
-        <div class="entity-actions">
-          <AppButton variant="white" type="button" :disabled="pending" @click="open = false">Отмена</AppButton>
-          <AppButton type="button" :loading="pending" :disabled="pending || (!editing && Boolean(selected))" @click="save">
-            {{ pending ? 'Сохраняем…' : selected ? 'Сохранить' : 'Создать' }}
-          </AppButton>
-        </div>
-      </template>
-    </AppDrawer>
   </section>
-</template>
 
+  <AppDrawer admin :open="Boolean(selected) && !attaching" :title="selected?.model.name || 'Модель'" @close="selectedId = ''">
+    <div v-if="selected" class="admin-form">
+      <section class="admin-block">
+        <AdminStatus :state="selected.model.status === 'active' ? 'active' : 'inactive'" :label="selected.model.status === 'active' ? 'Активна' : 'Неактивна'" />
+        <dl class="admin-model-facts">
+          <div><dt>Внешний ID</dt><dd>{{ selected.model.externalModelId }}</dd></div>
+          <div><dt>Архитектура</dt><dd>{{ selected.model.architecture }}</dd></div>
+        </dl>
+      </section>
+      <section class="admin-block">
+        <h3>Подключённые тарифы</h3>
+        <ul class="admin-model-rows">
+          <li v-for="plan in selected.plans" :key="plan.id" class="admin-model-rows__link">
+            <RouterLink :to="{ name: 'tariffs', query: { plan: plan.id } }">
+              {{ plan.name }}<AppIcon :icon="Right" size="sm" />
+            </RouterLink>
+          </li>
+        </ul>
+      </section>
+      <section class="admin-block">
+        <h3>Типы нарушений</h3>
+        <ul v-if="violationTypes.length" class="admin-model-rows"><li v-for="type in violationTypes" :key="type.externalViolationTypeId">{{ type.name }}</li></ul>
+        <AppDetailState v-else :icon="Cube" title="Типы нарушений не указаны" compact />
+      </section>
+      <p v-if="notice" class="admin-feedback" role="status">{{ notice }}</p>
+    </div>
+    <template #footer>
+      <AppButton variant="white" class="action-back" @click="selectedId = ''">Закрыть</AppButton>
+      <AppButton :disabled="selected?.model.status !== 'active'" @click="openAttach(true)">Подключить к тарифу</AppButton>
+    </template>
+  </AppDrawer>
+  <ModelAttachDrawer :open="attaching" :plans="plans" :model-id="fromDetail ? selectedId : undefined"
+    @close="attaching = false" @attached="attached" />
+</template>

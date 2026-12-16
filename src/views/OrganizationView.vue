@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { Attention, BuildingOne, CloseWifi, Plus, Write } from '@icon-park/vue-next'
+import { Attention, BuildingOne, CloseWifi, Delete, IdCard, Peoples, Plus, Write } from '@icon-park/vue-next'
+import AppDetailState from '@/components/ui/AppDetailState.vue'
 import {
   activateVenue,
   createDepartment,
@@ -379,6 +380,9 @@ load()
 
     <AppDrawer :open="open" :wide="Boolean(selected)" :title="selected ? 'Заведение' : 'Новое заведение'" @close="open = false">
       <template v-if="selected" #tools>
+        <AppButton class="venue-delete" variant="white" size="sm" type="button" :disabled="pending" @click="refuseDelete">
+          Удалить заведение
+        </AppButton>
         <button type="button" class="entity-pen" :data-on="editing" :aria-label="editing ? 'Свернуть' : 'Редактировать'" @click="editing = !editing">
           <AppIcon :icon="Write" size="md" />
         </button>
@@ -441,33 +445,43 @@ load()
         <section>
           <div class="pair__head">
             <h3>Отделы</h3>
-            <button type="button" @click="startStructure('department')">Добавить</button>
+            <button type="button" class="icon-btn" aria-label="Добавить отдел" @click="startStructure('department')">
+              <AppIcon :icon="Plus" size="sm" />
+            </button>
           </div>
           <p v-if="structureError" class="entity-note">{{ structureError }}</p>
-          <p v-else-if="!departments.length" class="entity-note">Отделов пока нет.</p>
+          <AppDetailState v-else-if="!departments.length" :icon="Peoples" title="Отделов пока нет"
+            description="Добавьте отдел кнопкой с плюсом." compact />
           <ul v-else>
             <li v-for="item in departments" :key="item.id">
               <button type="button" @click="startStructure('department', item)">
                 <strong>{{ item.name }}</strong>
                 <small>{{ item.description || 'Без описания' }}</small>
               </button>
-              <button type="button" class="danger" @click="removeStructure('department', item.id)">Удалить</button>
+              <button type="button" class="icon-btn icon-btn--danger" aria-label="Удалить отдел" @click="removeStructure('department', item.id)">
+                <AppIcon :icon="Delete" size="sm" />
+              </button>
             </li>
           </ul>
         </section>
         <section>
           <div class="pair__head">
             <h3>Должности</h3>
-            <button type="button" @click="startStructure('position')">Добавить</button>
+            <button type="button" class="icon-btn" aria-label="Добавить должность" @click="startStructure('position')">
+              <AppIcon :icon="Plus" size="sm" />
+            </button>
           </div>
-          <p v-if="!positions.length" class="entity-note">Должностей пока нет.</p>
+          <AppDetailState v-if="!positions.length" :icon="IdCard" title="Должностей пока нет"
+            description="Добавьте должность кнопкой с плюсом." compact />
           <ul v-else>
             <li v-for="item in positions" :key="item.id">
               <button type="button" @click="startStructure('position', item)">
                 <strong>{{ item.name }}</strong>
                 <small>{{ item.description || 'Без описания' }}</small>
               </button>
-              <button type="button" class="danger" @click="removeStructure('position', item.id)">Удалить</button>
+              <button type="button" class="icon-btn icon-btn--danger" aria-label="Удалить должность" @click="removeStructure('position', item.id)">
+                <AppIcon :icon="Delete" size="sm" />
+              </button>
             </li>
           </ul>
         </section>
@@ -485,7 +499,7 @@ load()
         />
         <AppTextArea v-model="structureDescription" label="Описание" name="structureDescription" maxlength="2000" />
         <div class="entity-actions">
-          <AppButton variant="white" type="button" :disabled="pending" @click="structureKind = ''">Отмена</AppButton>
+          <AppButton class="action-back" variant="white" type="button" :disabled="pending" @click="structureKind = ''">Отмена</AppButton>
           <AppButton type="submit" :loading="pending" :disabled="pending">
             {{ structureId ? 'Сохранить' : 'Добавить' }}
           </AppButton>
@@ -496,12 +510,11 @@ load()
         <AppButton variant="white" type="button" :disabled="pending" @click="setActive(!selected.isActive)">
           {{ selected.isActive ? 'Выключить заведение' : 'Включить заведение' }}
         </AppButton>
-        <button type="button" class="danger" :disabled="pending" @click="refuseDelete">Удалить заведение</button>
       </div>
 
       <template #footer>
         <div class="entity-actions">
-          <AppButton variant="white" type="button" :disabled="pending" @click="open = false">Закрыть</AppButton>
+          <AppButton class="action-back" variant="white" type="button" :disabled="pending" @click="open = false">Закрыть</AppButton>
           <AppButton type="button" :loading="pending" :disabled="pending || (!editing && Boolean(selected))" @click="save">
             {{ pending ? 'Сохраняем…' : selected ? 'Сохранить' : 'Создать' }}
           </AppButton>
@@ -567,24 +580,31 @@ load()
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
 
-  button {
-    border: 0;
-    background: transparent;
-    color: var(--violet);
-    font-family: var(--font-heading);
-    font-size: 14px;
-    font-weight: 600;
+.icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--white-70);
+  border-radius: 50%;
+  background: var(--white-100);
+  color: var(--violet);
+  cursor: pointer;
+
+  &--danger {
+    color: var(--red);
+    border-color: var(--red);
   }
 }
 
-.danger {
-  border: 0;
-  background: transparent;
+.venue-delete {
+  flex: none;
+  border-color: var(--red);
   color: var(--red);
-  font-family: var(--font-heading);
-  font-size: 13px;
-  font-weight: 600;
 }
 
 .structure {
@@ -593,7 +613,7 @@ load()
 
 .status-row {
   display: grid;
-  justify-items: start;
+  justify-items: end;
   gap: 12px;
   margin-top: 20px;
 }

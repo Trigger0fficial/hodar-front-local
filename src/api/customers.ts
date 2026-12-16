@@ -62,13 +62,15 @@ export interface LicensePlan {
   id: string
   name: string
   description?: string | null
+  maxCameras?: number | null
   maxVenues?: number | null
   maxEmployeesPerVenue?: number | null
+  videoRetentionDays?: number | null
   price: number
   currency: string
   durationDays: number
   isActive: boolean
-  models?: { modelCatalogItem?: { id: string } }[]
+  models?: { modelCatalogItem?: { id: string; name?: string; purpose?: string | null; status?: string } }[]
 }
 
 export interface IssuedLicense {
@@ -89,6 +91,21 @@ export function listCatalogModels() {
 
 export function listLicensePlans() {
   return apiRequest<LicensePlan[]>('/api/platform/license-plans', { method: 'GET' }, { auth: true })
+}
+
+export interface PlanModelLink {
+  id?: string
+  modelCatalogItem?: {
+    id: string
+    name?: string
+    purpose?: string | null
+    architecture?: string
+    status?: string
+  }
+}
+
+export function listPlanModels(planId: string) {
+  return apiRequest<PlanModelLink[]>(`/api/platform/license-plans/${planId}/models`, { method: 'GET' }, { auth: true })
 }
 
 export function listLicenses() {

@@ -179,13 +179,15 @@ export function updateRolePermissions(id: string, permissions: RolePermission[])
   return authSend<OrgRole>(`/api/organization/roles/${id}/permissions`, 'PUT', { permissions })
 }
 
-export function listEmployees(page = 1) {
+export function listEmployees(page = 1, venueId?: string, roleId?: string) {
   const query = new URLSearchParams({
     page: String(page),
     limit: '100',
     sortBy: 'fullName',
     sortOrder: 'ASC',
   })
+  if (venueId) query.set('venueId', venueId)
+  if (roleId) query.set('roleId', roleId)
   return authGet<EmployeePage>(`/api/organization/employees?${query}`)
 }
 

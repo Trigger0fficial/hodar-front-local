@@ -1525,7 +1525,7 @@ watch(open, (value) => {
     </form>
     <template #footer>
       <div class="wizard-actions">
-        <AppButton
+        <AppButton class="action-back"
           variant="white"
           type="button"
           :disabled="pending"
@@ -2160,16 +2160,6 @@ watch(open, (value) => {
   color: var(--black-60);
   font-size: 13px;
   line-height: 18px;
-}
-
-.wizard-actions {
-  display: flex;
-  gap: 12px;
-  width: 100%;
-
-  :deep(.app-button) {
-    flex: 1;
-  }
 }
 
 .step-next-enter-active,

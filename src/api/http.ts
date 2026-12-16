@@ -15,6 +15,7 @@ export class ApiError extends Error {
 type RequestOptions = {
   auth?: boolean
   retried?: boolean
+  preserveServiceError?: boolean
 }
 
 export function isUnreachable(error: unknown) {
@@ -67,7 +68,7 @@ export async function apiRequest<T>(
     }
   }
 
-  if (response.status === 502 || response.status === 503 || response.status === 504) {
+  if (!options.preserveServiceError && (response.status === 502 || response.status === 503 || response.status === 504)) {
     throw new ApiError(response.status, NETWORK_MESSAGE)
   }
 

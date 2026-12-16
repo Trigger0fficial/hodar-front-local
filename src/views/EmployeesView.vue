@@ -565,7 +565,7 @@ load()
 
       <template #footer>
         <div class="entity-actions">
-          <AppButton variant="white" type="button" :disabled="pending" @click="open = false">Закрыть</AppButton>
+          <AppButton class="action-back" variant="white" type="button" :disabled="pending" @click="open = false">Закрыть</AppButton>
           <AppButton type="button" :loading="pending" :disabled="pending || locked || (!editing && Boolean(selected))" @click="save">
             {{ pending ? 'Сохраняем…' : selected ? 'Сохранить' : 'Создать' }}
           </AppButton>

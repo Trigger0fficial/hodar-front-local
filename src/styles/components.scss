@@ -200,7 +200,7 @@
 .app-modal {
   position: fixed;
   inset: 0;
-  z-index: 200;
+  z-index: 460;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -214,6 +214,9 @@
   &__dialog {
     position: relative;
     width: min(460px, 100%);
+    max-height: calc(100dvh - 48px);
+    overflow: auto;
+    overscroll-behavior: contain;
     padding: 28px 28px 24px;
     border: 1px solid var(--white-80);
     border-radius: var(--radius-xl);
@@ -231,6 +234,14 @@
     border-radius: var(--radius-lg);
     background: var(--white-90);
     color: var(--green);
+
+    &[data-tone='warn'] {
+      color: var(--orange);
+    }
+
+    &[data-tone='action'] {
+      color: var(--violet);
+    }
   }
 
   &__title {
@@ -636,13 +647,19 @@ button.app-field__shell {
   font-size: 13px;
 }
 
-.entity-actions {
+.dialog-actions,
+.entity-actions,
+.wizard-actions,
+.modal-actions {
   display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   width: 100%;
 
-  .app-button {
-    flex: 1;
+  > .action-back {
+    margin-inline-end: auto;
   }
 }
 

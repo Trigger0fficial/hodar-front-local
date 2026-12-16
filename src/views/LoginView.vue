@@ -13,7 +13,7 @@ import {
   PreviewClose,
   PreviewOpen,
 } from '@icon-park/vue-next'
-import { login } from '@/api/auth'
+import { loginToCabinet } from '@/api/auth'
 import { ApiError, isUnreachable } from '@/api/http'
 import AppBrand from '@/components/ui/AppBrand.vue'
 import AppButton from '@/components/ui/AppButton.vue'
@@ -101,7 +101,7 @@ async function submit() {
   pending.value = true
 
   try {
-    const session = await login(email.value.trim(), password.value)
+    const session = await loginToCabinet(email.value.trim(), password.value)
     saveSession(session)
     await router.push(nextPath())
   } catch (error) {

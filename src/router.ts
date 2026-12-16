@@ -9,6 +9,7 @@ import LoginView from '@/views/LoginView.vue'
 import ModelsView from '@/views/ModelsView.vue'
 import EmployeesView from '@/views/EmployeesView.vue'
 import OrganizationView from '@/views/OrganizationView.vue'
+import OrganizationPlanView from '@/views/OrganizationPlanView.vue'
 import RolesView from '@/views/RolesView.vue'
 import PlansView from '@/views/PlansView.vue'
 import SectionView from '@/views/SectionView.vue'
@@ -37,7 +38,7 @@ export const router = createRouter({
           component: SectionView,
           meta: {
             title: 'Основное',
-            lede: 'Отсюда открываются организации, модели, тарифы и лицензии.',
+            lede: 'Отсюда открываются организации, тарифы и лицензии.',
             kicker: 'Кабинет администратора',
           },
         },
@@ -81,6 +82,12 @@ export const router = createRouter({
           path: 'roles',
           name: 'roles',
           component: RolesView,
+          meta: { cabinet: 'organization' },
+        },
+        {
+          path: 'plan',
+          name: 'organization-plan',
+          component: OrganizationPlanView,
           meta: { cabinet: 'organization' },
         },
         {
@@ -157,18 +164,15 @@ router.beforeEach(async (to) => {
   }
 
   const cabinet = cabinetFor(currentUser.value?.roles)
-  const landing = cabinet === 'organization' ? { name: 'organization' as const } : { name: 'home' as const }
+  const landing = cabinet === 'organization' ? { name: 'organization' as const } : { name: 'organizations' as const }
   if (to.meta.cabinet && to.meta.cabinet !== cabinet) {
     return cabinet ? landing : { name: 'unknown-role' }
   }
   if (!cabinet && to.name !== 'unknown-role' && to.name !== 'account' && to.name !== 'settings') {
     return { name: 'unknown-role' }
   }
-  if (cabinet === 'organization' && (to.name === 'home' || to.name === 'unknown-role')) {
-    return { name: 'organization' }
-  }
-  if (cabinet && to.name === 'unknown-role') {
-    return { name: 'home' }
+  if (cabinet && (to.name === 'home' || to.name === 'unknown-role')) {
+    return landing
   }
 
   return true

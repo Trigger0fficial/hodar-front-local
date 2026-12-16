@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Attention, CloseWifi, EveryUser, IdCard, Permissions, Plus, Write } from '@icon-park/vue-next'
+import { Attention, CloseWifi, Down, EveryUser, IdCard, Permissions, Plus, Write } from '@icon-park/vue-next'
 import {
   createDepartment,
   createPosition,
@@ -13,10 +13,12 @@ import {
   listDepartments,
   listPositions,
   listRoles,
+  countEmployees,
+  listEmployees,
   listVenues,
+  type Employee,
   organizationError,
   permissionActions,
-  permissionResources,
   permissionScopes,
   updateDepartment,
   updatePosition,
@@ -31,6 +33,8 @@ import {
   type Venue,
 } from '@/api/organization'
 import { NETWORK_MESSAGE } from '@/api/http'
+import RoleMembersMock from '@/components/RoleMembersMock.vue'
+import { PROTECTED_ROLE_NAME, mockEmployees, type StaffGroup, type StaffPerson } from '@/mocks/role-members'
 import AppButton from '@/components/ui/AppButton.vue'
 import AppDrawer from '@/components/ui/AppDrawer.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -41,9 +45,6 @@ import { currentUser } from '@/session'
 
 const router = useRouter()
 
-const resourceLabel: Record<PermissionResource, string> = {
-  violations: 'Нарушения',
-}
 const actionLabel: Record<PermissionAction, string> = {
   view: 'Просмотр',
   create: 'Создание',
@@ -62,7 +63,8 @@ const roles = ref<OrgRole[]>([])
 const rolesLoading = ref(true)
 const rolesError = ref('')
 const roleOpen = ref(false)
-const roleSelected = ref<OrgRole | null>(null)
+const rolePane = ref<'rights' | 'people'>('rights')
+const roleSelected = ref<VenueRole | null>(null)
 const roleEditing = ref(false)
 const rolePending = ref(false)
 const roleError = ref('')
@@ -70,6 +72,48 @@ const roleField = ref('')
 const roleName = ref('')
 const roleDescription = ref('')
 const matrix = ref<RolePermission[]>(emptyPermissions())
+
+const previewIds = ['staff', 'venues', 'shifts', 'cameras'] as const
+type PreviewId = (typeof previewIds)[number]
+type RightsId = 'violations' | PreviewId
+
+const previewTitles: Record<PreviewId, string> = {
+  staff: 'Сотрудники',
+  venues: 'Заведения',
+  shifts: 'Смены',
+  cameras: 'Камеры',
+}
+
+function blankPreview(): Record<PermissionAction, PermissionScope> {
+  return { view: 'none', create: 'none', update: 'none', delete: 'none' }
+}
+
+function blankPreviews(): Record<PreviewId, Record<PermissionAction, PermissionScope>> {
+  return {
+    staff: blankPreview(),
+    venues: blankPreview(),
+    shifts: blankPreview(),
+    cameras: blankPreview(),
+  }
+}
+
+interface VenueRole extends OrgRole {
+  example: boolean
+  preview: Record<PreviewId, Record<PermissionAction, PermissionScope>>
+}
+
+interface PageVenue {
+  id: string
+  name: string
+  example: boolean
+}
+
+const openRights = ref<RightsId>('violations')
+const preview = ref(blankPreviews())
+const rightSections = computed(() => [
+  { id: 'violations' as const, title: 'Нарушения', test: false },
+  ...previewIds.map((id) => ({ id, title: previewTitles[id], test: true })),
+])
 
 const roleLocked = computed(() => Boolean(roleSelected.value?.isProtected))
 const roleDirty = computed(() => {
@@ -84,9 +128,23 @@ const roleDirty = computed(() => {
 })
 
 const venues = ref<Venue[]>([])
+const exampleVenues = ref<PageVenue[]>([])
+const rolesByVenue = ref<Record<string, VenueRole[]>>({})
+const extraDepartments = ref<Record<string, StructureItem[]>>({})
+const extraPositions = ref<Record<string, StructureItem[]>>({})
+const catalogReady = ref(false)
 const venueId = ref('')
+const venueCounts = ref<Record<string, number>>({})
+const copyOpen = ref(false)
+const copyFrom = ref('')
+const copyTo = ref('')
+const copyError = ref('')
+const copyNotice = ref('')
+const copyPending = ref(false)
 const departments = ref<StructureItem[]>([])
 const positions = ref<StructureItem[]>([])
+const venueEmployees = ref<Employee[]>([])
+const roleEmployees = ref<Employee[]>([])
 const loading = ref(true)
 const structureLoading = ref(false)
 const loadError = ref('')
@@ -100,12 +158,47 @@ const fieldError = ref('')
 const name = ref('')
 const description = ref('')
 
-const venueOptions = computed(() =>
-  venues.value.map((venue) => ({
+const pageVenues = computed<PageVenue[]>(() => [
+  ...venues.value.map((venue) => ({ id: venue.id, name: venue.name, example: false })),
+  ...exampleVenues.value,
+])
+const pageVenueOptions = computed(() =>
+  pageVenues.value.map((venue) => ({
     value: venue.id,
-    label: venue.isActive ? venue.name : `${venue.name} · выключено`,
+    label: venue.example ? `${venue.name} · пример` : venue.name,
   })),
 )
+const currentVenue = computed(() => pageVenues.value.find((venue) => venue.id === venueId.value) ?? null)
+const venueRoles = computed(() => rolesByVenue.value[venueId.value] ?? [])
+const shownDepartments = computed(() => mergeStructure(departments.value, extraDepartments.value[venueId.value] ?? []))
+const shownPositions = computed(() => mergeStructure(positions.value, extraPositions.value[venueId.value] ?? []))
+const realPeople = computed(() => {
+  const map = new Map<string, Employee>()
+  for (const employee of venueEmployees.value) map.set(employee.id, employee)
+  for (const employee of roleEmployees.value) map.set(employee.id, employee)
+  return [...map.values()]
+})
+const staffPeople = computed<StaffPerson[]>(() => {
+  const real = realPeople.value.map((employee) => ({
+    id: employee.id,
+    fullName: employee.fullName,
+    departmentName: employee.department?.name || 'Без отдела',
+    positionName: employee.position?.name || 'Без должности',
+    roleNames: employee.roles.map((role) => role.name),
+    mock: false,
+  }))
+  const mocks = mockEmployees.value.map((person) => ({
+    id: person.id,
+    fullName: person.fullName,
+    departmentName: person.departmentName,
+    positionName: person.positionName,
+    roleNames: person.roleName ? [person.roleName] : [],
+    mock: true,
+  }))
+  return real.length ? [...real, ...mocks] : mocks
+})
+const staffDepartments = computed(() => staffGroups(shownDepartments.value, 'departmentName'))
+const staffPositions = computed(() => staffGroups(shownPositions.value, 'positionName'))
 const drawerTitle = computed(() => {
   if (kind.value === 'department') return selected.value ? 'Отдел' : 'Новый отдел'
   return selected.value ? 'Должность' : 'Новая должность'
@@ -145,38 +238,122 @@ function accessLabel(role: OrgRole) {
   return `Нарушения: ${allowed.length} из ${items.length}`
 }
 
-function peopleLabel(count: number) {
+function peopleWord(count: number) {
   const mod10 = count % 10
   const mod100 = count % 100
-  const word =
-    mod10 === 1 && mod100 !== 11 ? 'сотрудник' : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? 'сотрудника' : 'сотрудников'
-  return `${count} ${word}`
+  return mod10 === 1 && mod100 !== 11 ? 'сотрудник' : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? 'сотрудника' : 'сотрудников'
 }
 
-function fillRole(role: OrgRole) {
+function peopleLabel(count: number) {
+  return `${count} ${peopleWord(count)}`
+}
+
+function sectionScopes(id: RightsId) {
+  return permissionActions.map((action) => (id === 'violations' ? scopeOf('violations', action) : preview.value[id][action]))
+}
+
+function sectionSummary(id: RightsId) {
+  const scopes = sectionScopes(id)
+  if (scopes.every((scope) => scope === 'none')) return 'Нельзя'
+  if (scopes.every((scope) => scope === scopes[0])) return scopeLabel[scopes[0]]
+  return 'Разный доступ'
+}
+
+function scopeIn(id: RightsId, action: PermissionAction) {
+  return id === 'violations' ? scopeOf('violations', action) : preview.value[id][action]
+}
+
+function chooseScope(id: RightsId, action: PermissionAction, scope: PermissionScope) {
+  if (roleLocked.value || rolePending.value) return
+  if (id === 'violations') {
+    setScope('violations', action, scope)
+    return
+  }
+  preview.value = {
+    ...preview.value,
+    [id]: { ...preview.value[id], [action]: scope },
+  }
+  const current = roleSelected.value
+  if (!current) return
+  const next = { ...current, preview: copyJson(preview.value) }
+  roleSelected.value = next
+  rememberRole(next)
+}
+
+function isExampleVenue(id: string) {
+  return exampleVenues.value.some((venue) => venue.id === id)
+}
+
+function copyJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function asVenueRole(role: OrgRole, example = false, rolePreview = blankPreviews()): VenueRole {
+  return {
+    ...role,
+    permissions: role.permissions.map((item) => ({ ...item })),
+    example,
+    preview: rolePreview,
+  }
+}
+
+function mergeStructure(primary: StructureItem[], extra: StructureItem[]) {
+  const names = new Set(primary.map((item) => item.name.toLowerCase()))
+  return [...primary, ...extra.filter((item) => !names.has(item.name.toLowerCase()))]
+}
+
+function structureItem(id: string, itemName: string, venue: PageVenue, description: string | null = null): StructureItem {
+  return {
+    id,
+    name: itemName,
+    description,
+    venue: { id: venue.id, name: venue.name },
+    createdAt: '',
+    updatedAt: '',
+  }
+}
+
+function rememberRole(role: VenueRole) {
+  const id = venueId.value
+  const list = rolesByVenue.value[id] ?? []
+  const index = list.findIndex((item) => item.id === role.id)
+  rolesByVenue.value = {
+    ...rolesByVenue.value,
+    [id]: index === -1 ? [...list, role] : list.map((item, itemIndex) => (itemIndex === index ? role : item)),
+  }
+}
+
+function fillRole(role: VenueRole) {
   roleName.value = role.name
   roleDescription.value = role.description ?? ''
   matrix.value = matrixFrom(role.permissions)
+  openRights.value = 'violations'
+  preview.value = copyJson(role.preview)
   roleField.value = ''
   roleError.value = ''
 }
 
 function openRoleCreate() {
   roleSelected.value = null
+  rolePane.value = 'rights'
   roleEditing.value = true
   roleName.value = ''
   roleDescription.value = ''
   matrix.value = emptyPermissions()
+  openRights.value = 'violations'
+  preview.value = blankPreviews()
   roleField.value = ''
   roleError.value = ''
   roleOpen.value = true
 }
 
-function openRole(role: OrgRole) {
+function openRole(role: VenueRole) {
   roleSelected.value = role
+  rolePane.value = 'rights'
   roleEditing.value = false
   fillRole(role)
   roleOpen.value = true
+  void loadRolePeople(role)
 }
 
 function validateRole() {
@@ -200,6 +377,7 @@ async function loadRoles() {
     rolesError.value = organizationError(error, 'Не удалось загрузить роли.')
   } finally {
     rolesLoading.value = false
+    settleCatalog()
   }
 }
 
@@ -213,32 +391,56 @@ async function saveRole() {
   roleError.value = ''
   const nextName = roleName.value.trim()
   const nextDescription = roleDescription.value.trim()
+  const local = isExampleVenue(venueId.value) || Boolean(roleSelected.value?.example)
+  if (local) {
+    const current = roleSelected.value
+    const next = asVenueRole(
+      {
+        id: current?.id ?? `example-role-${crypto.randomUUID()}`,
+        name: nextName,
+        description: nextDescription || null,
+        isProtected: false,
+        assignedUsersCount: current?.assignedUsersCount ?? 0,
+        permissions: matrix.value.map((item) => ({ ...item })),
+      },
+      true,
+      copyJson(preview.value),
+    )
+    rememberRole(next)
+    roleSelected.value = next
+    roleEditing.value = false
+    fillRole(next)
+    rolePending.value = false
+    return
+  }
   try {
-    let current = roleSelected.value
+    let saved: OrgRole
+    const current = roleSelected.value
     if (!current) {
-      current = await createRole({
+      saved = await createRole({
         name: nextName,
         description: nextDescription || undefined,
       })
-      roleSelected.value = current
-      current = await updateRolePermissions(current.id, matrix.value)
+      saved = await updateRolePermissions(saved.id, matrix.value)
     } else {
+      saved = current
       const nameChanged = nextName !== current.name
       const descriptionChanged = nextDescription !== (current.description ?? '')
       if (nameChanged || descriptionChanged) {
-        current = await updateRole(current.id, {
+        saved = await updateRole(current.id, {
           ...(nameChanged ? { name: nextName } : {}),
           ...(descriptionChanged ? { description: nextDescription } : {}),
         })
       }
-      if (!sameMatrix(current.permissions, matrix.value)) {
-        current = await updateRolePermissions(current.id, matrix.value)
+      if (!sameMatrix(saved.permissions, matrix.value)) {
+        saved = await updateRolePermissions(saved.id, matrix.value)
       }
     }
-    roleSelected.value = current
+    const stored = asVenueRole(saved, false, copyJson(preview.value))
+    roleSelected.value = stored
     roleEditing.value = false
-    fillRole(current)
-    await loadRoles()
+    fillRole(stored)
+    rememberRole(stored)
   } catch (error) {
     roleError.value = organizationError(error, 'Не удалось сохранить роль.')
   } finally {
@@ -248,12 +450,25 @@ async function saveRole() {
 
 async function removeRole() {
   if (!roleSelected.value || rolePending.value) return
+  if (isExampleVenue(venueId.value) || roleSelected.value.example) {
+    const id = venueId.value
+    rolesByVenue.value = {
+      ...rolesByVenue.value,
+      [id]: (rolesByVenue.value[id] ?? []).filter((item) => item.id !== roleSelected.value?.id),
+    }
+    roleOpen.value = false
+    return
+  }
   rolePending.value = true
   roleError.value = ''
   try {
     await deleteRole(roleSelected.value.id)
+    const id = venueId.value
+    rolesByVenue.value = {
+      ...rolesByVenue.value,
+      [id]: (rolesByVenue.value[id] ?? []).filter((item) => item.id !== roleSelected.value?.id),
+    }
     roleOpen.value = false
-    await loadRoles()
   } catch (error) {
     roleError.value = organizationError(error, 'Не удалось удалить роль.')
   } finally {
@@ -280,20 +495,132 @@ async function loadVenues() {
   loadError.value = ''
   try {
     venues.value = await listVenues()
-    if (!venues.value.some((venue) => venue.id === venueId.value)) {
-      venueId.value = venues.value[0]?.id ?? ''
-    }
   } catch (error) {
     loadError.value = organizationError(error, 'Не удалось загрузить заведения.')
   } finally {
     loading.value = false
+    settleCatalog()
+  }
+}
+
+function settleCatalog() {
+  if (rolesLoading.value || loading.value || catalogReady.value) return
+  catalogReady.value = true
+  const examples: PageVenue[] = []
+  if (!venues.value.length) examples.push({ id: 'example-hall', name: 'Центральный зал', example: true })
+  if (venues.value.length + examples.length < 2) examples.push({ id: 'example-embankment', name: 'Набережная', example: true })
+  exampleVenues.value = examples
+  const pages: PageVenue[] = [
+    ...venues.value.map((venue) => ({ id: venue.id, name: venue.name, example: false })),
+    ...examples,
+  ]
+  const bundles: Record<string, VenueRole[]> = {}
+  pages.forEach((venue, index) => {
+    bundles[venue.id] = index === 0 ? roles.value.map((role) => asVenueRole(role)) : []
+  })
+  rolesByVenue.value = bundles
+  const hall = examples.find((venue) => venue.id === 'example-hall')
+  if (hall) {
+    const people = mockEmployees.value.filter((person) => person.venueName === hall.name)
+    const departments = [...new Set(people.map((person) => person.departmentName))]
+    const positions = [...new Set(people.map((person) => person.positionName))]
+    extraDepartments.value = {
+      ...extraDepartments.value,
+      [hall.id]: departments.map((itemName) => structureItem(`example-dept-${itemName}`, itemName, hall)),
+    }
+    extraPositions.value = {
+      ...extraPositions.value,
+      [hall.id]: positions.map((itemName) => structureItem(`example-pos-${itemName}`, itemName, hall)),
+    }
+  }
+  venueId.value = pages[0]?.id ?? ''
+  void loadVenueCounts(pages)
+}
+
+async function loadVenueCounts(pages: PageVenue[]) {
+  const counts: Record<string, number> = {}
+  await Promise.all(
+    pages.map(async (venue) => {
+      if (venue.example) {
+        counts[venue.id] = mockEmployees.value.filter((person) => person.venueName === venue.name).length
+        return
+      }
+      try {
+        counts[venue.id] = await countEmployees(venue.id)
+      } catch {
+        counts[venue.id] = mockEmployees.value.filter((person) => person.venueName === venue.name).length
+      }
+    }),
+  )
+  venueCounts.value = counts
+}
+
+function staffGroups(items: StructureItem[], key: 'departmentName' | 'positionName'): StaffGroup[] {
+  const catalog = items.map((item) => ({
+    name: item.name,
+    mock: isExampleVenue(venueId.value) || item.id.startsWith('example-') || item.id.startsWith('copy-'),
+  }))
+  const seen = new Set(catalog.map((item) => item.name.toLowerCase()))
+  const fromPeople = [
+    ...new Set(
+      realPeople.value
+        .map((employee) => (key === 'departmentName' ? employee.department?.name : employee.position?.name) || '')
+        .filter((name) => name && !seen.has(name.toLowerCase())),
+    ),
+  ]
+  for (const name of fromPeople) seen.add(name.toLowerCase())
+  const mocks = [...new Set(mockEmployees.value.map((person) => person[key]))].filter((name) => !seen.has(name.toLowerCase()))
+  const merged = [
+    ...catalog,
+    ...fromPeople.map((name) => ({ name, mock: false })),
+    ...mocks.map((name) => ({ name, mock: true })),
+  ]
+  if (!merged.some((item) => !item.mock)) return merged.map((item) => ({ name: item.name, mock: true }))
+  return merged
+}
+
+async function readEmployees(venue?: string, role?: string) {
+  const items: Employee[] = []
+  let page = 1
+  let hasNext = true
+  while (hasNext && page <= 5) {
+    const result = await listEmployees(page, venue, role)
+    items.push(...result.items)
+    hasNext = result.hasNextPage
+    page += 1
+  }
+  return items
+}
+
+async function loadVenuePeople(id: string) {
+  if (!id || isExampleVenue(id)) {
+    venueEmployees.value = []
+    return
+  }
+  try {
+    venueEmployees.value = await readEmployees(id)
+  } catch {
+    venueEmployees.value = []
+  }
+}
+
+async function loadRolePeople(role: VenueRole) {
+  if (role.example || role.id.startsWith('example-') || role.id.startsWith('copy-')) {
+    roleEmployees.value = []
+    return
+  }
+  try {
+    roleEmployees.value = await readEmployees(undefined, role.id)
+  } catch {
+    roleEmployees.value = []
   }
 }
 
 async function loadStructure(id: string) {
-  if (!id) {
+  if (!id || isExampleVenue(id)) {
     departments.value = []
     positions.value = []
+    structureLoading.value = false
     return
   }
   structureLoading.value = true
@@ -339,11 +666,37 @@ function validate() {
   return !fieldError.value
 }
 
+function writeExtra(next: StructureItem, creating: boolean) {
+  const key = venueId.value
+  const source = kind.value === 'department' ? extraDepartments : extraPositions
+  const list = source.value[key] ?? []
+  source.value = {
+    ...source.value,
+    [key]: creating ? [...list, next] : list.map((item) => (item.id === next.id ? next : item)),
+  }
+}
+
 async function save() {
   if (!venueId.value || !validate()) return
   pending.value = true
   formError.value = ''
   const text = description.value.trim()
+  const venue = currentVenue.value
+  const local = Boolean(venue?.example) || Boolean(selected.value && (selected.value.id.startsWith('copy-') || selected.value.id.startsWith('example-')))
+  if (local && venue) {
+    const next = structureItem(
+      selected.value?.id ?? `${kind.value === 'department' ? 'example-dept' : 'example-pos'}-${crypto.randomUUID()}`,
+      name.value.trim(),
+      venue,
+      text || null,
+    )
+    writeExtra(next, !selected.value)
+    selected.value = next
+    editing.value = false
+    fill(next)
+    pending.value = false
+    return
+  }
   const body = selected.value
     ? { name: name.value.trim(), description: text }
     : { name: name.value.trim(), description: text || undefined }
@@ -369,6 +722,17 @@ async function save() {
 
 async function remove() {
   if (!selected.value || !venueId.value || pending.value) return
+  const local = isExampleVenue(venueId.value) || selected.value.id.startsWith('copy-') || selected.value.id.startsWith('example-')
+  if (local) {
+    const key = venueId.value
+    const source = kind.value === 'department' ? extraDepartments : extraPositions
+    source.value = {
+      ...source.value,
+      [key]: (source.value[key] ?? []).filter((item) => item.id !== selected.value?.id),
+    }
+    open.value = false
+    return
+  }
   pending.value = true
   formError.value = ''
   try {
@@ -383,8 +747,98 @@ async function remove() {
   }
 }
 
+function openCopy() {
+  const ids = pageVenues.value.map((venue) => venue.id)
+  copyFrom.value = venueId.value || ids[0] || ''
+  copyTo.value = ids.find((id) => id !== copyFrom.value) ?? ''
+  copyError.value = ''
+  copyNotice.value = ''
+  copyOpen.value = true
+}
+
+async function structureOf(id: string) {
+  const venue = pageVenues.value.find((item) => item.id === id)
+  if (!venue || venue.example) {
+    return {
+      departments: extraDepartments.value[id] ?? [],
+      positions: extraPositions.value[id] ?? [],
+    }
+  }
+  const [departmentList, positionList] = await Promise.all([listDepartments(id), listPositions(id)])
+  return {
+    departments: mergeStructure(departmentList, extraDepartments.value[id] ?? []),
+    positions: mergeStructure(positionList, extraPositions.value[id] ?? []),
+  }
+}
+
+async function copyCatalog() {
+  if (copyFrom.value === copyTo.value || !copyFrom.value || !copyTo.value) {
+    copyError.value = 'Выберите два разных заведения.'
+    return
+  }
+  copyPending.value = true
+  copyError.value = ''
+  copyNotice.value = ''
+  try {
+    const target = pageVenues.value.find((venue) => venue.id === copyTo.value)
+    if (!target) return
+    const sourceRoles = rolesByVenue.value[copyFrom.value] ?? []
+    const targetRoles = rolesByVenue.value[copyTo.value] ?? []
+    const takenRoles = new Set(targetRoles.map((role) => role.name.toLowerCase()))
+    const copiedRoles = sourceRoles
+      .filter((role) => !role.isProtected && role.name !== PROTECTED_ROLE_NAME && !takenRoles.has(role.name.toLowerCase()))
+      .map((role) =>
+        asVenueRole(
+          {
+            id: `copy-role-${crypto.randomUUID()}`,
+            name: role.name,
+            description: role.description,
+            isProtected: false,
+            assignedUsersCount: 0,
+            permissions: role.permissions.map((item) => ({ ...item })),
+          },
+          true,
+          copyJson(role.preview),
+        ),
+      )
+    const source = await structureOf(copyFrom.value)
+    const targetStructure = await structureOf(copyTo.value)
+    const takenDepartments = new Set(targetStructure.departments.map((item) => item.name.toLowerCase()))
+    const takenPositions = new Set(targetStructure.positions.map((item) => item.name.toLowerCase()))
+    const copiedDepartments = source.departments
+      .filter((item) => !takenDepartments.has(item.name.toLowerCase()))
+      .map((item) => structureItem(`copy-dept-${crypto.randomUUID()}`, item.name, target, item.description))
+    const copiedPositions = source.positions
+      .filter((item) => !takenPositions.has(item.name.toLowerCase()))
+      .map((item) => structureItem(`copy-pos-${crypto.randomUUID()}`, item.name, target, item.description))
+    rolesByVenue.value = {
+      ...rolesByVenue.value,
+      [target.id]: [...targetRoles, ...copiedRoles],
+    }
+    extraDepartments.value = {
+      ...extraDepartments.value,
+      [target.id]: [...(extraDepartments.value[target.id] ?? []), ...copiedDepartments],
+    }
+    extraPositions.value = {
+      ...extraPositions.value,
+      [target.id]: [...(extraPositions.value[target.id] ?? []), ...copiedPositions],
+    }
+    venueId.value = target.id
+    copyNotice.value = 'Скопировали отделы, должности и роли. Сотрудников нужно назначить заново. В базу это не записано.'
+  } catch (error) {
+    copyError.value = organizationError(error, 'Не удалось прочитать заведение.')
+  } finally {
+    copyPending.value = false
+  }
+}
+
 watch(venueId, (id) => {
-  if (id) void loadStructure(id)
+  roleOpen.value = false
+  roleEmployees.value = []
+  if (id) {
+    void loadStructure(id)
+    void loadVenuePeople(id)
+  }
 })
 
 loadRoles()
@@ -398,53 +852,71 @@ loadVenues()
         <p class="catalog__kicker">{{ currentUser?.organizationName || 'Организация' }}</p>
         <h1>Роли и права</h1>
       </div>
-      <AppButton v-if="rolesLoading || rolesError || roles.length" @click="openRoleCreate">
-        <AppIcon :icon="Plus" size="sm" />
-        Добавить роль
-      </AppButton>
+      <div v-if="catalogReady" class="catalog__tools">
+        <AppButton variant="white" type="button" @click="openCopy">Скопировать</AppButton>
+        <AppButton v-if="rolesError || venueRoles.length" @click="openRoleCreate">
+          <AppIcon :icon="Plus" size="sm" />
+          Добавить роль
+        </AppButton>
+      </div>
     </header>
 
-    <div v-if="!rolesLoading && !rolesError && !roles.length" class="empty">
-      <span class="empty__mark">
-        <AppIcon :icon="Permissions" size="display" />
-      </span>
-      <p>Ролей пока нет. Добавьте роль и отметьте, что ей можно делать с нарушениями.</p>
-      <AppButton @click="openRoleCreate">
-        <AppIcon :icon="Plus" size="sm" />
-        Добавить роль
-      </AppButton>
+    <div v-if="!catalogReady" class="catalog__sheet">
+      <p class="catalog__state">Загружаем роли…</p>
     </div>
-
-    <div v-else class="catalog__sheet">
-      <p v-if="rolesLoading" class="catalog__state">Загружаем роли…</p>
-      <p v-else-if="rolesError" class="app-alert" :class="{ 'app-alert--warn': rolesError === NETWORK_MESSAGE }" role="alert">
+    <div v-else class="roles-layout">
+      <div class="venue-row">
+        <button
+          v-for="venue in pageVenues"
+          :key="venue.id"
+          type="button"
+          class="venue-pill"
+          :data-on="venueId === venue.id"
+          @click="venueId = venue.id"
+        >
+          <strong>{{ venue.name }}</strong>
+          <span>{{ peopleLabel(venueCounts[venue.id] ?? 0) }}</span>
+        </button>
+      </div>
+      <p v-if="copyNotice && !copyOpen" class="venue-note">{{ copyNotice }}</p>
+      <p v-if="rolesError" class="app-alert" :class="{ 'app-alert--warn': rolesError === NETWORK_MESSAGE }" role="alert">
         <AppIcon :icon="rolesError === NETWORK_MESSAGE ? CloseWifi : Attention" size="sm" />
         <span>{{ rolesError }}</span>
       </p>
-      <table v-else>
-        <thead>
-          <tr>
-            <th>Название</th>
-            <th>Доступ</th>
-            <th>Сотрудники</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="role in roles" :key="role.id" class="catalog__row" @click="openRole(role)">
-            <td>
-              <strong>{{ role.name }}</strong>
-              <span class="catalog__meta">{{ role.description || 'Без описания' }}</span>
-            </td>
-            <td>{{ accessLabel(role) }}</td>
-            <td>{{ peopleLabel(role.assignedUsersCount) }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+      <div v-if="!rolesError && !venueRoles.length" class="venue-empty">
+        <span class="empty__mark">
+          <AppIcon :icon="Permissions" size="display" />
+        </span>
+        <p>В этом заведении ролей пока нет. Добавьте роль или скопируйте их из другого заведения.</p>
+        <AppButton size="sm" @click="openRoleCreate">
+          <AppIcon :icon="Plus" size="sm" />
+          Добавить роль
+        </AppButton>
+      </div>
+      <div v-else-if="venueRoles.length" class="catalog__sheet">
+        <table>
+          <thead>
+            <tr>
+              <th>Название</th>
+              <th>Доступ</th>
+              <th>Сотрудники</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="role in venueRoles" :key="role.id" class="catalog__row" @click="openRole(role)">
+              <td>
+                <strong>{{ role.name }}</strong>
+                <span class="catalog__meta">{{ role.description || 'Без описания' }}</span>
+              </td>
+              <td>{{ accessLabel(role) }}</td>
+              <td>{{ peopleLabel(role.assignedUsersCount) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <h2 class="split">Отделы и должности</h2>
 
-    <h2 class="split">Отделы и должности</h2>
-
-    <div v-if="!loading && !loadError && !venues.length" class="empty">
+    <div v-if="catalogReady && !loading && !loadError && !pageVenues.length" class="empty">
       <span class="empty__mark">
         <AppIcon :icon="EveryUser" size="display" />
       </span>
@@ -462,9 +934,6 @@ loadVenues()
         <span>{{ loadError }}</span>
       </p>
       <template v-else>
-        <div class="venue">
-          <AppSelect v-model="venueId" label="Заведение" name="structureVenue" :options="venueOptions" />
-        </div>
         <p v-if="loadError" class="app-alert" :class="{ 'app-alert--warn': loadError === NETWORK_MESSAGE }" role="alert">
           <AppIcon :icon="loadError === NETWORK_MESSAGE ? CloseWifi : Attention" size="sm" />
           <span>{{ loadError }}</span>
@@ -474,21 +943,21 @@ loadVenues()
           <section>
             <div class="board__head">
               <h2>Отделы</h2>
-              <button v-if="departments.length" type="button" @click="openCreate('department')">Добавить</button>
+              <button v-if="shownDepartments.length" type="button" @click="openCreate('department')">Добавить</button>
             </div>
-            <div v-if="!departments.length" class="empty empty--pane">
+            <div v-if="!shownDepartments.length" class="empty empty--pane">
               <span class="empty__mark">
                 <AppIcon :icon="EveryUser" size="display" />
               </span>
               <p>Отделов в этом заведении пока нет.</p>
-              <AppButton @click="openCreate('department')">
+              <AppButton size="sm" @click="openCreate('department')">
                 <AppIcon :icon="Plus" size="sm" />
-                Добавить отдел
+                Добавить
               </AppButton>
             </div>
             <table v-else>
               <tbody>
-                <tr v-for="item in departments" :key="item.id" class="catalog__row" @click="openItem('department', item)">
+                <tr v-for="item in shownDepartments" :key="item.id" class="catalog__row" @click="openItem('department', item)">
                   <td>
                     <strong>{{ item.name }}</strong>
                     <span class="catalog__meta">{{ item.description || 'Без описания' }}</span>
@@ -500,21 +969,21 @@ loadVenues()
           <section>
             <div class="board__head">
               <h2>Должности</h2>
-              <button v-if="positions.length" type="button" @click="openCreate('position')">Добавить</button>
+              <button v-if="shownPositions.length" type="button" @click="openCreate('position')">Добавить</button>
             </div>
-            <div v-if="!positions.length" class="empty empty--pane">
+            <div v-if="!shownPositions.length" class="empty empty--pane">
               <span class="empty__mark">
                 <AppIcon :icon="IdCard" size="display" />
               </span>
               <p>Должностей в этом заведении пока нет.</p>
-              <AppButton @click="openCreate('position')">
+              <AppButton size="sm" @click="openCreate('position')">
                 <AppIcon :icon="Plus" size="sm" />
-                Добавить должность
+                Добавить
               </AppButton>
             </div>
             <table v-else>
               <tbody>
-                <tr v-for="item in positions" :key="item.id" class="catalog__row" @click="openItem('position', item)">
+                <tr v-for="item in shownPositions" :key="item.id" class="catalog__row" @click="openItem('position', item)">
                   <td>
                     <strong>{{ item.name }}</strong>
                     <span class="catalog__meta">{{ item.description || 'Без описания' }}</span>
@@ -526,8 +995,9 @@ loadVenues()
         </div>
       </template>
     </div>
+    </div>
 
-    <AppDrawer :open="roleOpen" :title="roleSelected ? 'Роль' : 'Новая роль'" @close="roleOpen = false">
+    <AppDrawer :open="roleOpen" wide :title="roleSelected ? 'Роль' : 'Новая роль'" @close="roleOpen = false">
       <template v-if="roleSelected && !roleLocked" #tools>
         <button type="button" class="entity-pen" :data-on="roleEditing" :aria-label="roleEditing ? 'Свернуть' : 'Редактировать'" @click="roleEditing = !roleEditing">
           <AppIcon :icon="Write" size="md" />
@@ -540,11 +1010,20 @@ loadVenues()
       <div class="entity-fold" :data-open="roleEditing || !roleSelected">
         <div class="entity-fold__clip">
           <div class="entity-fold__panel">
-            <article v-if="roleSelected" class="entity-card">
-              <span>{{ roleLocked ? 'Системная роль' : 'Роль' }}</span>
-              <strong>{{ roleSelected.name }}</strong>
-              <small>{{ roleSelected.description || 'Описание не указано' }}</small>
-              <em>{{ peopleLabel(roleSelected.assignedUsersCount) }}</em>
+            <article v-if="roleSelected" class="role-card">
+              <span class="role-card__mark">
+                <AppIcon :icon="Permissions" size="lg" />
+              </span>
+              <div class="role-card__body">
+                <p>{{ roleLocked ? 'Системная роль' : 'Роль' }}</p>
+                <h3>{{ roleSelected.name }}</h3>
+                <small>{{ roleSelected.description || 'Описание не указано' }}</small>
+              </div>
+              <aside class="role-card__stat">
+                <b>{{ roleSelected.assignedUsersCount }}</b>
+                <span>{{ peopleWord(roleSelected.assignedUsersCount) }}</span>
+                <em v-if="roleLocked">Изменить нельзя</em>
+              </aside>
             </article>
           </div>
         </div>
@@ -565,38 +1044,76 @@ loadVenues()
         </div>
       </div>
 
-      <div class="matrix">
-        <section v-for="resource in permissionResources" :key="resource">
-          <h3>{{ resourceLabel[resource] }}</h3>
-          <p v-if="roleLocked" class="entity-note">Системную роль нельзя изменить. У руководителя доступ ко всем нарушениям организации.</p>
-          <p v-else class="entity-note">«Нельзя» закрывает действие. Остальные варианты задают, чьи нарушения доступны роли.</p>
-          <div v-for="action in permissionActions" :key="action" class="matrix__row">
-            <p>{{ actionLabel[action] }}</p>
-            <div>
-              <button
-                v-for="scope in permissionScopes"
-                :key="scope"
-                type="button"
-                :disabled="roleLocked || rolePending"
-                :data-on="scopeOf(resource, action) === scope"
-                :data-scope="scope"
-                @click="setScope(resource, action, scope)"
-              >
-                {{ scopeLabel[scope] }}
-              </button>
-            </div>
+      <div v-if="roleSelected" class="role-switch">
+        <button type="button" :data-on="rolePane === 'rights'" @click="rolePane = 'rights'">
+          <strong>Назначить права</strong>
+          <small>Таблицы разделов</small>
+        </button>
+        <button type="button" :data-on="rolePane === 'people'" @click="rolePane = 'people'">
+          <strong>Добавить сотрудников</strong>
+          <small>Кто получит эту роль</small>
+        </button>
+      </div>
+
+      <Transition name="pane" mode="out-in">
+      <div v-if="!roleSelected || rolePane === 'rights'" key="rights" class="rights-stack">
+        <section v-for="section in rightSections" :key="section.id" class="rights" :data-open="openRights === section.id ? 'true' : 'false'">
+          <button type="button" class="rights__bar" :aria-expanded="openRights === section.id" @click="openRights = section.id">
+            <span class="rights__name">{{ section.title }}</span>
+            <span v-if="section.test" class="rights__test">Тест</span>
+            <span class="rights__hint">{{ sectionSummary(section.id) }}</span>
+            <span class="rights__chevron" :data-open="openRights === section.id ? 'true' : 'false'">
+              <AppIcon :icon="Down" size="sm" />
+            </span>
+          </button>
+          <div class="rights__clip" :data-open="openRights === section.id ? 'true' : 'false'">
+          <div class="rights__sheet">
+            <table>
+              <thead>
+                <tr>
+                  <th>Действие</th>
+                  <th v-for="scope in permissionScopes" :key="scope">{{ scopeLabel[scope] }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="action in permissionActions" :key="action">
+                  <th>{{ actionLabel[action] }}</th>
+                  <td v-for="scope in permissionScopes" :key="scope">
+                    <button
+                      type="button"
+                      :disabled="roleLocked || rolePending"
+                      :data-on="scopeIn(section.id, action) === scope"
+                      :data-scope="scope"
+                      :aria-label="`${actionLabel[action]}: ${scopeLabel[scope]}`"
+                      @click="chooseScope(section.id, action, scope)"
+                    />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           </div>
         </section>
       </div>
-
-      <div v-if="roleSelected" class="status-row">
-        <button type="button" class="danger" :disabled="rolePending" @click="removeRole">Удалить роль</button>
+      <div v-else key="people">
+        <RoleMembersMock
+          v-if="roleSelected"
+          :role-name="roleSelected.name"
+          :locked="roleLocked"
+          :people="staffPeople"
+          :departments="staffDepartments"
+          :positions="staffPositions"
+        />
       </div>
+      </Transition>
 
       <template #footer>
         <div class="entity-actions">
-          <AppButton variant="white" type="button" :disabled="rolePending" @click="roleOpen = false">Закрыть</AppButton>
-          <AppButton type="button" :loading="rolePending" :disabled="rolePending || roleLocked || (Boolean(roleSelected) && !roleDirty)" @click="saveRole">
+          <AppButton class="action-back" variant="white" type="button" :disabled="rolePending" @click="roleOpen = false">Закрыть</AppButton>
+          <button v-if="roleSelected && !roleLocked" type="button" class="danger" :disabled="rolePending" @click="removeRole">
+            Удалить роль
+          </button>
+          <AppButton v-if="!roleSelected || rolePane === 'rights'" type="button" :loading="rolePending" :disabled="rolePending || roleLocked || (Boolean(roleSelected) && !roleDirty)" @click="saveRole">
             {{ rolePending ? 'Сохраняем…' : roleSelected ? 'Сохранить' : 'Добавить' }}
           </AppButton>
         </div>
@@ -645,10 +1162,29 @@ loadVenues()
       </div>
       <template #footer>
         <div class="entity-actions">
-          <AppButton variant="white" type="button" :disabled="pending" @click="open = false">Закрыть</AppButton>
+          <AppButton class="action-back" variant="white" type="button" :disabled="pending" @click="open = false">Закрыть</AppButton>
           <AppButton type="button" :loading="pending" :disabled="pending || (!editing && Boolean(selected))" @click="save">
             {{ pending ? 'Сохраняем…' : selected ? 'Сохранить' : 'Добавить' }}
           </AppButton>
+        </div>
+      </template>
+    </AppDrawer>
+
+    <AppDrawer :open="copyOpen" title="Скопировать заведение" @close="copyOpen = false">
+      <div class="copy-form">
+        <p>После копирования перейдут только отделы, должности, роли и табличные значения прав. Сотрудников нужно назначить заново.</p>
+        <AppSelect v-model="copyFrom" label="Откуда" name="copyFrom" :options="pageVenueOptions" />
+        <AppSelect v-model="copyTo" label="Куда" name="copyTo" :options="pageVenueOptions" />
+        <p v-if="copyError" class="app-alert" role="alert">
+          <AppIcon :icon="Attention" size="sm" />
+          <span>{{ copyError }}</span>
+        </p>
+        <p v-if="copyNotice" class="copy-note">{{ copyNotice }}</p>
+      </div>
+      <template #footer>
+        <div class="entity-actions">
+          <AppButton class="action-back" variant="white" type="button" :disabled="copyPending" @click="copyOpen = false">Закрыть</AppButton>
+          <AppButton type="button" :loading="copyPending" :disabled="copyPending" @click="copyCatalog">Скопировать</AppButton>
         </div>
       </template>
     </AppDrawer>
@@ -656,8 +1192,35 @@ loadVenues()
 </template>
 
 <style lang="scss" scoped>
+.roles-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.venue-empty {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  width: 100%;
+  margin: 0;
+  padding: 56px 32px;
+  border: 1px solid var(--black-80);
+  border-radius: var(--radius-xl);
+  background: var(--white-100);
+  text-align: center;
+
+  p {
+    max-width: 42ch;
+    margin: 0;
+    color: var(--black-60);
+    font-size: 16px;
+    line-height: 24px;
+  }
+}
+
 .split {
-  margin: 40px 0 16px;
+  margin: 0;
   color: var(--white-100);
   font-family: var(--font-heading);
   font-size: 28px;
@@ -665,71 +1228,379 @@ loadVenues()
   letter-spacing: -0.03em;
 }
 
-.matrix {
+.venue-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.venue-pill {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--black-80);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--white-100);
+  font: inherit;
+  cursor: pointer;
+
+  strong {
+    font-family: var(--font-heading);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  span {
+    color: var(--white-60);
+    font-family: var(--font-heading);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  &[data-on='true'] {
+    border-color: var(--white-100);
+    background: var(--white-100);
+    color: var(--black-100);
+
+    span {
+      color: var(--black-60);
+    }
+  }
+}
+
+.venue-note {
+  margin: -8px 0 0;
+  color: var(--white-60);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.role-switch {
   display: grid;
-  gap: 20px;
-  margin-top: 24px;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 20px;
+
+  button {
+    display: grid;
+    gap: 4px;
+    padding: 14px 16px;
+    border: 1px solid var(--white-70);
+    border-radius: var(--radius-lg);
+    background: var(--white-100);
+    text-align: left;
+    cursor: pointer;
+
+    strong {
+      color: var(--black-100);
+      font-family: var(--font-heading);
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    small {
+      color: var(--black-60);
+      font-size: 13px;
+    }
+
+    &[data-on='true'] {
+      border-color: var(--violet);
+
+      strong {
+        color: var(--violet);
+      }
+    }
+  }
+}
+
+.pane-enter-active,
+.pane-leave-active {
+  transition:
+    opacity 0.35s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.pane-enter-from,
+.pane-leave-to {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+.role-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: 20px 24px;
+  border: 1px solid var(--white-70);
+  border-radius: var(--radius-xl);
+  background: var(--white-100);
+}
+
+.role-card__mark {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--white-70);
+  border-radius: var(--radius-lg);
+  background: var(--white-90);
+  color: var(--black-90);
+}
+
+.role-card__body {
+  min-width: 0;
+
+  p {
+    margin-bottom: 4px;
+    color: var(--black-60);
+    font-family: var(--font-heading);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
 
   h3 {
     color: var(--black-100);
     font-family: var(--font-heading);
-    font-size: 18px;
+    font-size: 28px;
     font-weight: 600;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
   }
 
-  .entity-note {
-    margin-top: 8px;
+  small {
+    display: block;
+    margin-top: 6px;
+    color: var(--black-70);
+    font-size: 16px;
+    line-height: 24px;
   }
 }
 
-.matrix__row {
+.role-card__stat {
   display: grid;
-  gap: 8px;
-  margin-top: 16px;
+  justify-items: end;
+  gap: 2px;
 
-  > p {
-    color: var(--black-80);
+  b {
+    color: var(--black-100);
+    font-family: var(--font-heading);
+    font-size: 28px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    line-height: 1;
+  }
+
+  span,
+  em {
+    color: var(--black-60);
+    font-family: var(--font-heading);
+    font-size: 13px;
+    font-style: normal;
+    font-weight: 600;
+  }
+}
+
+.rights-stack {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.rights {
+  overflow: hidden;
+  border: 1px solid var(--white-70);
+  border-radius: var(--radius-xl);
+  background: var(--white-100);
+}
+
+.rights__bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 16px 18px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  .rights[data-open='true'] & {
+    border-bottom: 1px solid var(--white-80);
+  }
+}
+
+.rights__name {
+  color: var(--black-100);
+  font-family: var(--font-heading);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.rights__test {
+  padding: 2px 8px;
+  border: 1px solid var(--white-60);
+  border-radius: 999px;
+  color: var(--black-60);
+  font-family: var(--font-heading);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rights__hint {
+  margin-left: auto;
+  color: var(--black-60);
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rights__clip {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+
+  &[data-open='true'] {
+    grid-template-rows: 1fr;
+  }
+}
+
+.rights__chevron {
+  display: grid;
+  color: var(--black-60);
+  transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+
+  &[data-open='false'] {
+    transform: rotate(-90deg);
+  }
+}
+
+.rights__sheet {
+  min-height: 0;
+  overflow: hidden;
+  background: var(--white-100);
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  th,
+  td {
+    border-bottom: 1px solid var(--white-90);
+    text-align: center;
+  }
+
+  th {
+    padding: 14px 12px;
+    color: var(--black-60);
     font-family: var(--font-heading);
     font-size: 13px;
     font-weight: 600;
+    line-height: 16px;
   }
 
-  div {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+  thead th:first-child,
+  tbody th {
+    padding-left: 18px;
+    color: var(--black-100);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  thead th:first-child {
+    color: var(--black-60);
+  }
+
+  tbody td {
+    padding: 0;
+  }
+
+  tr:last-child th,
+  tr:last-child td {
+    border-bottom: 0;
   }
 
   button {
-    padding: 8px 12px;
-    border: 1px solid var(--white-70);
-    border-radius: 999px;
-    background: var(--white-100);
-    color: var(--black-90);
-    font-family: var(--font-heading);
-    font-size: 13px;
-    font-weight: 600;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    min-height: 48px;
+    border: 0;
+    background: transparent;
 
-    &[data-on='true'] {
-      border-color: var(--violet);
-      color: var(--violet);
+    &::before {
+      content: '';
+      width: 18px;
+      height: 18px;
+      border: 1px solid var(--white-60);
+      border-radius: 50%;
+      background: var(--white-100);
     }
 
-    &[data-scope='none'][data-on='true'] {
+    &:hover:not(:disabled)::before {
+      border-color: var(--violet);
+    }
+
+    &[data-on='true']::before {
+      border-color: var(--violet);
+      background: var(--violet);
+      box-shadow: inset 0 0 0 4px var(--white-100);
+    }
+
+    &[data-scope='none']:hover:not(:disabled)::before,
+    &[data-scope='none'][data-on='true']::before {
       border-color: var(--red);
-      color: var(--red);
+    }
+
+    &[data-scope='none'][data-on='true']::before {
+      background: var(--red);
     }
 
     &:disabled {
       cursor: not-allowed;
-      opacity: 0.72;
+    }
+
+    &:disabled:not([data-on='true'])::before {
+      opacity: 0.45;
     }
   }
+}
+
+.catalog__tools {
+  display: flex;
+  gap: 12px;
+  align-items: center;
 }
 
 .venue {
   max-width: 420px;
   padding: 20px 18px 8px;
+}
+
+.copy-form {
+  display: grid;
+  gap: 16px;
+
+  > p:first-child {
+    margin: 0;
+    color: var(--black-70);
+    font-size: 16px;
+    line-height: 24px;
+  }
+}
+
+.copy-note {
+  margin: 8px 0 0;
+  color: var(--black-60);
+  font-size: 14px;
+  line-height: 20px;
 }
 
 .board {
@@ -745,6 +1616,16 @@ loadVenues()
     &:first-child {
       border-right: 1px solid var(--white-80);
     }
+  }
+
+  .empty--pane {
+    width: auto;
+    margin: 36px 24px 40px;
+    padding: 0;
+  }
+
+  .empty--pane :deep(.app-button) {
+    width: 148px;
   }
 }
 
@@ -774,6 +1655,8 @@ loadVenues()
 }
 
 .status-row {
+  display: flex;
+  justify-content: flex-end;
   margin-top: 20px;
 }
 
