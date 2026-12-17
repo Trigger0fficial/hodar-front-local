@@ -57,7 +57,7 @@ export async function apiRequest<T>(
 
   if (response.status === 401 && options.auth && !options.retried) {
     try {
-      const next = await refreshSession()
+      const next = await refreshSession(headers.get('Authorization')?.slice('Bearer '.length))
       if (next) {
         return apiRequest<T>(path, init, { ...options, retried: true })
       }

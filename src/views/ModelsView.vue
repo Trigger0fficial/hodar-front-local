@@ -30,6 +30,11 @@ const models = computed(() => {
 const rows = computed(() => [...models.value.values()].filter(item => filter.value === 'all' || item.plans.some(plan => plan.id === filter.value)))
 const selected = computed(() => models.value.get(selectedId.value))
 const violationTypes = computed(() => selected.value?.model.violationTypes?.filter(item => item.isAvailable !== false) ?? [])
+const syncDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })
+const lastSync = computed(() => {
+  const date = Date.parse(selected.value?.model.syncedAt ?? '')
+  return Number.isFinite(date) ? syncDate.format(date) : ''
+})
 
 async function load() {
   loading.value = true
@@ -80,14 +85,14 @@ onMounted(load)
     </div>
     <div v-else class="admin-table">
       <table>
-        <thead><tr><th scope="col">Модель</th><th scope="col">Архитектура</th><th scope="col">Тарифы</th><th scope="col">Статус</th></tr></thead>
+        <thead><tr><th scope="col">Модель</th><th scope="col">Типы нарушений</th><th scope="col">Тарифы</th><th scope="col">Статус</th></tr></thead>
         <tbody>
           <tr v-for="{ model, plans: attachedPlans } in rows" :key="model.id" @click="selectedId = model.id">
             <td><button class="admin-model-open admin-cell" type="button" @click.stop="selectedId = model.id">
               <AppIcon :icon="Cube" size="lg" />
               <span>{{ model.name }}<small>{{ model.externalModelId }}</small></span>
             </button></td>
-            <td>{{ model.architecture }}</td>
+            <td>{{ model.violationTypes?.filter(type => type.isAvailable !== false).length ?? '—' }}</td>
             <td>{{ attachedPlans.map(plan => plan.name).join(', ') }}</td>
             <td><AdminStatus :state="model.status === 'active' ? 'active' : 'inactive'" :label="model.status === 'active' ? 'Активна' : 'Неактивна'" /></td>
           </tr>
@@ -102,8 +107,10 @@ onMounted(load)
         <AdminStatus :state="selected.model.status === 'active' ? 'active' : 'inactive'" :label="selected.model.status === 'active' ? 'Активна' : 'Неактивна'" />
         <dl class="admin-model-facts">
           <div><dt>Внешний ID</dt><dd>{{ selected.model.externalModelId }}</dd></div>
-          <div><dt>Архитектура</dt><dd>{{ selected.model.architecture }}</dd></div>
+          <div v-if="lastSync"><dt>Обновлено из каталога</dt><dd>{{ lastSync }}</dd></div>
+          <div v-if="selected.model.purpose"><dt>Назначение</dt><dd>{{ selected.model.purpose }}</dd></div>
         </dl>
+        <p v-if="selected.model.description" class="admin-hint">{{ selected.model.description }}</p>
       </section>
       <section class="admin-block">
         <h3>Подключённые тарифы</h3>
@@ -117,7 +124,12 @@ onMounted(load)
       </section>
       <section class="admin-block">
         <h3>Типы нарушений</h3>
-        <ul v-if="violationTypes.length" class="admin-model-rows"><li v-for="type in violationTypes" :key="type.externalViolationTypeId">{{ type.name }}</li></ul>
+        <ul v-if="violationTypes.length" class="admin-model-rows">
+          <li v-for="type in violationTypes" :key="type.externalViolationTypeId">
+            {{ type.name }}
+            <small v-if="type.supportsTimeRange" class="admin-hint"> · Поддерживает расписание</small>
+          </li>
+        </ul>
         <AppDetailState v-else :icon="Cube" title="Типы нарушений не указаны" compact />
       </section>
       <p v-if="notice" class="admin-feedback" role="status">{{ notice }}</p>

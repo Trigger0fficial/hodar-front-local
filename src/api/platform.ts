@@ -32,8 +32,10 @@ export interface CatalogModel {
   name: string
   status: string
   externalModelId: string
-  architecture: string
-  violationTypes?: { externalViolationTypeId: string; name: string; isAvailable?: boolean }[]
+  purpose?: string | null
+  description?: string | null
+  syncedAt?: string
+  violationTypes?: { externalViolationTypeId: string; name: string; isAvailable?: boolean; supportsTimeRange?: boolean }[]
 }
 
 export interface PlanModel {

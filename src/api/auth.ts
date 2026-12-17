@@ -1,5 +1,5 @@
 import { ApiError, apiRequest } from './http'
-import type { AuthSession } from '@/session'
+import type { AuthSession, SessionTokens } from '@/session'
 
 export type { AuthSession, AuthUser } from '@/session'
 
@@ -25,15 +25,13 @@ export async function loginToCabinet(email: string, password: string): Promise<A
     if (!(error instanceof ApiError) || ![400, 401, 403, 404].includes(error.status)) throw error
   }
 
-  const session = await apiRequest<Pick<AuthSession, 'accessToken' | 'accessTokenExpiresAt'>>(
+  const session = await apiRequest<SessionTokens>(
     '/api/platform/auth/login',
     { method: 'POST', body: JSON.stringify({ email, password }) },
   )
   return {
     ...session,
     provider: 'platform',
-    refreshToken: '',
-    refreshTokenExpiresAt: '',
     user: { email, fullName: 'Администратор платформы', roles: ['Администратор платформы'], organizationName: '' },
   }
 }

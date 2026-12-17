@@ -17,6 +17,8 @@ export interface AuthSession {
   user: AuthUser
 }
 
+export type SessionTokens = Omit<AuthSession, 'user' | 'provider'>
+
 const SESSION_KEY = 'hodar.session'
 const ACCESS_SKEW_MS = 30_000
 
@@ -32,6 +34,10 @@ function isLive(iso: string | undefined, skew = 0) {
   }
   const time = Date.parse(iso)
   return Number.isFinite(time) && time - skew > Date.now()
+}
+
+function accessSkew(session: AuthSession) {
+  return Date.parse(session.refreshTokenExpiresAt) > Date.parse(session.accessTokenExpiresAt) ? ACCESS_SKEW_MS : 0
 }
 
 function parseSession(raw: string | null): AuthSession | null {
@@ -85,18 +91,18 @@ export function clearSession() {
 function armRefresh(session: AuthSession) {
   window.clearTimeout(refreshTimer)
   const expiresAt = Date.parse(session.accessTokenExpiresAt)
-  if (session.provider === 'platform') {
+  if (!session.refreshToken) {
     refreshTimer = window.setTimeout(clearSession, Math.max(0, expiresAt - Date.now()))
     return
   }
-  const delay = expiresAt - ACCESS_SKEW_MS - Date.now()
-  if (!Number.isFinite(expiresAt) || delay <= 0) {
+  const delay = expiresAt - accessSkew(session) - Date.now()
+  if (!Number.isFinite(expiresAt)) {
     return
   }
 
   refreshTimer = window.setTimeout(() => {
     void tickRefresh()
-  }, delay)
+  }, Math.max(1000, delay))
 }
 
 async function tickRefresh() {
@@ -111,9 +117,14 @@ async function tickRefresh() {
   }
 }
 
-export async function refreshSession(): Promise<AuthSession | null> {
+export async function refreshSession(rejectedToken?: string): Promise<AuthSession | null> {
   if (!refreshFlight) {
-    refreshFlight = runRefresh().finally(() => {
+    const attemptedToken = rejectedToken ?? readSession()?.accessToken
+    const epoch = sessionEpoch
+    const refresh = () => epoch === sessionEpoch ? runRefresh(attemptedToken) : Promise.resolve(null)
+    refreshFlight = (navigator.locks
+      ? Promise.resolve(navigator.locks.request('hodar.session.refresh', refresh))
+      : refresh()).finally(() => {
       refreshFlight = null
     })
   }
@@ -121,34 +132,31 @@ export async function refreshSession(): Promise<AuthSession | null> {
   return refreshFlight
 }
 
-async function runRefresh(): Promise<AuthSession | null> {
+async function runRefresh(attemptedToken?: string): Promise<AuthSession | null> {
   const session = readSession()
-  if (session?.provider === 'platform') {
-    clearSession()
-    return null
-  }
   const epoch = sessionEpoch
+  if (session && session.accessToken !== attemptedToken && isLive(session.accessTokenExpiresAt, accessSkew(session))) {
+    currentUser.value = session.user
+    armRefresh(session)
+    return session
+  }
   if (!session || !isLive(session.refreshTokenExpiresAt)) {
     clearSession()
     return null
   }
 
   try {
-    const next = await apiRequest<AuthSession>(
-      '/api/auth/refresh',
-      {
-        method: 'POST',
-        body: JSON.stringify({ refreshToken: session.refreshToken }),
-      },
-      { auth: false },
-    )
-    if (epoch !== sessionEpoch) {
+    const request = { method: 'POST', body: JSON.stringify({ refreshToken: session.refreshToken }) }
+    const next = session.provider === 'platform'
+      ? { ...session, ...await apiRequest<SessionTokens>('/api/platform/auth/refresh', request) }
+      : await apiRequest<AuthSession>('/api/auth/refresh', request)
+    if (epoch !== sessionEpoch || readSession()?.refreshToken !== session.refreshToken) {
       return null
     }
     saveSession(next)
     return next
   } catch (error) {
-    if (epoch === sessionEpoch && !isUnreachable(error)) {
+    if (epoch === sessionEpoch && readSession()?.refreshToken === session.refreshToken && !isUnreachable(error)) {
       clearSession()
     }
     throw error
@@ -161,7 +169,7 @@ export async function accessToken(): Promise<string | null> {
     return null
   }
 
-  if (isLive(session.accessTokenExpiresAt, session.provider === 'platform' ? 0 : ACCESS_SKEW_MS)) {
+  if (isLive(session.accessTokenExpiresAt, accessSkew(session))) {
     currentUser.value = session.user
     return session.accessToken
   }
@@ -177,7 +185,7 @@ export async function accessToken(): Promise<string | null> {
 
 export async function restoreSession(): Promise<boolean> {
   const session = readSession()
-  if (session?.provider === 'platform') {
+  if (session?.provider === 'platform' && !session.refreshToken) {
     if (!isLive(session.accessTokenExpiresAt)) {
       clearSession()
       return false
@@ -196,7 +204,7 @@ export async function restoreSession(): Promise<boolean> {
   currentUser.value = session.user
   armRefresh(session)
 
-  if (isLive(session.accessTokenExpiresAt, ACCESS_SKEW_MS)) {
+  if (isLive(session.accessTokenExpiresAt, accessSkew(session))) {
     return true
   }
 
@@ -215,7 +223,7 @@ export async function logout() {
   const session = readSession()
   clearSession()
 
-  if (!session?.refreshToken) {
+  if (!session?.refreshToken || session.provider === 'platform') {
     return
   }
 

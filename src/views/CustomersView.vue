@@ -331,7 +331,7 @@ function openInvite() {
           <ul v-if="modelLinks.length" class="admin-org-models">
             <li v-for="{ modelCatalogItem: model } in modelLinks" :key="model.id" class="admin-cell">
               <AppIcon :icon="Cube" size="lg" />
-              <span><strong>{{ model.name }}</strong><small>Архитектура: {{ model.architecture }}</small></span>
+              <span><strong>{{ model.name }}</strong><small>{{ model.externalModelId }}</small></span>
             </li>
           </ul>
           <AppDetailState v-else compact :icon="Cube" title="Модели ещё не подключены" />
