@@ -27,11 +27,14 @@ export interface Plan {
   isActive: boolean
 }
 
-export interface CatalogModel {
+export interface CatalogEntry {
   id: string
   name: string
   status: string
   externalModelId: string
+}
+
+export interface CatalogModel extends CatalogEntry {
   purpose?: string | null
   description?: string | null
   syncedAt?: string
@@ -40,7 +43,12 @@ export interface CatalogModel {
 
 export interface PlanModel {
   id: string
+  createdAt: string
   modelCatalogItem: CatalogModel
+}
+
+export interface PlanDetail extends Plan {
+  models: PlanModel[]
 }
 
 export interface License {
@@ -73,10 +81,13 @@ export const platform = {
   provision: (id: string, body: { managerEmail: string; managerFullName: string }) =>
     request<{ provisioned: true }>(`customers/${id}/provision`, 'POST', body),
   plans: () => request<Plan[]>('license-plans'),
-  plan: (id: string) => request<Plan>('license-plans/' + id),
+  plan: async (id: string) => {
+    const plan = await request<PlanDetail>('license-plans/' + id)
+    return { ...plan, models: [...plan.models].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) }
+  },
   createPlan: (body: PlanInput) => request<Plan>('license-plans', 'POST', body),
   updateLimits: (id: string, body: Limits) => request<Plan>(`license-plans/${id}/limits`, 'PATCH', body),
-  models: (id: string) => request<PlanModel[]>(`license-plans/${id}/models`),
+  catalog: () => request<CatalogEntry[]>('model-catalog'),
   attach: (id: string, modelCatalogItemId: string) =>
     request<PlanModel>(`license-plans/${id}/models`, 'POST', { modelCatalogItemId }),
   check: (id: string, modelCatalogItemId: string) =>
@@ -93,8 +104,8 @@ const messages: Record<string, string> = {
   'Customer is not active': 'Организация неактивна.',
   'License plan not found': 'Тариф не найден.',
   'License plan is not active': 'Тариф неактивен.',
-  'Model catalog item not found': 'Модель не найдена. Проверьте UUID.',
-  'Model is not active': 'Модель неактивна.',
+  'Model catalog item not found': 'Комплекс больше недоступен в каталоге.',
+  'Model is not active': 'Комплекс неактивен.',
   'License plan does not have active models': 'Подключите к тарифу активную модель перед выпуском лицензии.',
   'Customer already has an overlapping license': 'У организации уже есть лицензия на часть выбранного периода.',
   'Customer does not have access to the product': 'Для приглашения нужна действующая лицензия с активной моделью.',

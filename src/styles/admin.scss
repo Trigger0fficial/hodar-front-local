@@ -354,7 +354,10 @@
 .admin-hint--icon .app-icon { margin-top: 2px; }
 .admin-summary { flex-wrap: wrap; gap: 10px 16px; }
 .admin-summary > * + * { padding-inline-start: 16px; border-inline-start: 1px solid var(--white-70); }
-.admin-form--model .app-button { justify-self: end; }
+.admin-model-attach .app-field__shell:disabled {
+  opacity: .65;
+  cursor: default;
+}
 
 .admin-hint, .admin-feedback {
   margin: 0;

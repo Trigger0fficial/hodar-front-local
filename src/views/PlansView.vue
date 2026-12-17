@@ -3,7 +3,8 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { Cube } from '@icon-park/vue-next'
 import AppDetailState from '@/components/ui/AppDetailState.vue'
-import { platform, platformError, type Plan, type PlanModel } from '@/api/platform'
+import { platform, platformError, type Plan, type PlanDetail, type PlanModel } from '@/api/platform'
+import ModelAttachDrawer from '@/components/admin/ModelAttachDrawer.vue'
 import AdminList from '@/components/admin/AdminList.vue'
 import AdminStatus from '@/components/admin/AdminStatus.vue'
 import { useAdminList } from '@/components/admin/useAdminList'
@@ -47,9 +48,7 @@ const otherNumbers = [
 const limits = reactive({ maxVenues: '', maxEmployeesPerVenue: '' })
 const limitsValidation = useAdminValidation(limits)
 for (const field of limitsFields) limitsValidation.rules.set(field.key, numberRule(1))
-const modelForm = reactive({ uuid: '' })
-const modelValidation = useAdminValidation(modelForm)
-modelValidation.rules.set('uuid', value => uuidPattern.test(value) ? '' : 'Введите корректный UUID модели.')
+const attaching = ref(false)
 
 const mode = ref<'create' | 'detail' | null>(null)
 const plan = ref<Plan>()
@@ -83,15 +82,13 @@ async function open(id: string) {
   editing.value = false
   error.value = ''
   notice.value = ''
-  modelForm.uuid = ''
-  modelValidation.reset()
   mode.value = 'detail'
   detailLoading.value = true
   try {
-    const [current, attached] = await Promise.all([platform.plan(id), platform.models(id)])
+    const current = await platform.plan(id)
     if (request !== detailRequest) return
     plan.value = current
-    models.value = attached
+    models.value = current.models
   } catch (issue) {
     if (request === detailRequest) error.value = platformError(issue, 'Не удалось загрузить тариф и его модели.')
   } finally {
@@ -157,16 +154,12 @@ function saveLimits() {
   }, 'Не удалось сохранить лимиты тарифа.')
 }
 
-function attach() {
-  const id = plan.value?.id
-  if (!id || !modelValidation.valid()) return
-  return run(async () => {
-    const added = await platform.attach(id, modelForm.uuid.trim())
-    if (!models.value.some(model => model.id === added.id)) models.value = [...models.value, added]
-    modelForm.uuid = ''
-    modelValidation.reset()
-    notice.value = 'Модель подключена к тарифу.'
-  }, 'Не удалось подключить модель. Проверьте UUID и статус модели.')
+function onAttached(updated: PlanDetail) {
+  plan.value = updated
+  models.value = updated.models
+  list.store(updated)
+  attaching.value = false
+  notice.value = 'Комплекс добавлен к тарифу.'
 }
 
 function check(model: PlanModel) {
@@ -193,7 +186,7 @@ function check(model: PlanModel) {
     </template>
   </AdminList>
 
-  <AppDrawer admin :open="mode !== null" :title="mode === 'create' ? 'Новый тариф' : plan?.name || 'Тариф'" @close="close">
+  <AppDrawer admin :open="mode !== null && !attaching" :title="mode === 'create' ? 'Новый тариф' : plan?.name || 'Тариф'" @close="close">
     <form v-if="mode === 'create'" id="admin-plan" class="admin-form" novalidate @submit.prevent="create">
       <section class="admin-block">
         <AppTextField v-model="form.name" label="Название" name="name" required maxlength="150" :error="validation.error('name')" @blur="validation.touch('name')" />
@@ -248,15 +241,13 @@ function check(model: PlanModel) {
         <p v-if="models.length" class="admin-hint">Подключённую модель сейчас нельзя отвязать от тарифа.</p>
         <p v-if="detailLoading" class="admin-hint">Загрузка моделей…</p>
         <AppDetailState v-else-if="!models.length && !error" :icon="Cube" title="Модели ещё не подключены"
-          :description="plan.isActive ? 'Укажите UUID модели, чтобы подключить её к тарифу.' : undefined" compact />
+          :description="plan.isActive ? 'Выберите комплекс из каталога.' : undefined" compact />
         <div v-for="model in models" :key="model.id" class="admin-inline admin-model-row">
           <span class="admin-cell"><AppIcon :icon="Cube" size="md" />{{ model.modelCatalogItem.name }}</span>
+          <AdminStatus v-if="model.modelCatalogItem.status !== 'active'" state="inactive" label="Неактивна" />
           <AppButton variant="white" size="sm" :disabled="pending" @click="check(model)">Проверить</AppButton>
         </div>
-        <form class="admin-form admin-form--model" novalidate @submit.prevent="attach">
-          <AppTextField v-model="modelForm.uuid" label="UUID модели" name="modelId" maxlength="36" placeholder="Введите UUID модели" :error="modelValidation.error('uuid')" @blur="modelValidation.touch('uuid')" />
-          <AppButton type="submit" :loading="pending" :disabled="detailLoading || !plan.isActive">Подключить модель</AppButton>
-        </form>
+        <AppButton class="admin-section-action" :disabled="pending || detailLoading || !plan.isActive" @click="attaching = true">Добавить комплекс</AppButton>
       </section>
     </div>
     <p v-if="error" class="admin-feedback" role="alert">{{ error }}</p>
@@ -266,4 +257,5 @@ function check(model: PlanModel) {
       <AppButton type="submit" form="admin-plan" :loading="pending">Создать тариф</AppButton>
     </template>
   </AppDrawer>
+  <ModelAttachDrawer :open="attaching" :plans="[]" :fixed-plan="plan" @close="attaching = false" @attached="onAttached" />
 </template>

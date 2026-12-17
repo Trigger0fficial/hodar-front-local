@@ -12,6 +12,7 @@ const props = defineProps<{
   searchable?: boolean
   error?: string
   required?: boolean
+  disabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -99,6 +100,10 @@ watch(open, (value) => {
   }
 })
 
+watch(() => props.disabled, disabled => {
+  if (disabled) open.value = false
+})
+
 onMounted(() => {
   document.addEventListener('pointerdown', onPointerDown)
   document.addEventListener('keydown', onKeyDown)
@@ -124,6 +129,7 @@ onUnmounted(() => {
       :id="fieldId"
       class="app-field__shell"
       type="button"
+      :disabled="disabled"
       :aria-expanded="open"
       aria-haspopup="listbox"
       :aria-invalid="Boolean(error) || undefined"

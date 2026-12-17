@@ -93,21 +93,6 @@ export function listLicensePlans() {
   return apiRequest<LicensePlan[]>('/api/platform/license-plans', { method: 'GET' }, { auth: true })
 }
 
-export interface PlanModelLink {
-  id?: string
-  modelCatalogItem?: {
-    id: string
-    name?: string
-    purpose?: string | null
-    architecture?: string
-    status?: string
-  }
-}
-
-export function listPlanModels(planId: string) {
-  return apiRequest<PlanModelLink[]>(`/api/platform/license-plans/${planId}/models`, { method: 'GET' }, { auth: true })
-}
-
 export function listLicenses() {
   return apiRequest<IssuedLicense[]>('/api/platform/licenses', { method: 'GET' }, { auth: true })
 }

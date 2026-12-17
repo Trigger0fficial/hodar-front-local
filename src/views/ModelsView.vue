@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { Cube, Right } from '@icon-park/vue-next'
-import { platform, platformError, type CatalogModel, type Plan, type PlanModel } from '@/api/platform'
+import { platform, platformError, type CatalogModel, type Plan, type PlanDetail, type PlanModel } from '@/api/platform'
 import { AppButton, AppDrawer, AppIcon, AppSelect } from '@/components/ui'
 import AdminStatus from '@/components/admin/AdminStatus.vue'
 import ModelAttachDrawer from '@/components/admin/ModelAttachDrawer.vue'
@@ -42,7 +42,7 @@ async function load() {
   try {
     plans.value = await platform.plans()
     links.value = (await Promise.all(plans.value.map(async plan =>
-      (await platform.models(plan.id)).map(link => ({ plan, link })),
+      (await platform.plan(plan.id)).models.map(link => ({ plan, link })),
     ))).flat()
   } catch (issue) {
     error.value = platformError(issue, 'Не удалось загрузить модели тарифов.')
@@ -57,8 +57,8 @@ function openAttach(detail = false) {
   attaching.value = true
 }
 
-function attached(plan: Plan, link: PlanModel) {
-  links.value = [...links.value.filter(item => item.link.id !== link.id), { plan, link }]
+function attached(plan: PlanDetail) {
+  links.value = [...links.value.filter(item => item.plan.id !== plan.id), ...plan.models.map(link => ({ plan, link }))]
   if (filter.value !== 'all') filter.value = plan.id
   attaching.value = false
   notice.value = 'Модель подключена к тарифу «' + plan.name + '».'

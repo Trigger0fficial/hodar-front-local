@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { BuildingOne, CheckOne, Cube, Info, Lock, Mail, Ticket, User } from '@icon-park/vue-next'
 import AppDetailState from '@/components/ui/AppDetailState.vue'
-import { platform, platformError, type Customer, type License, type LicenseAction, type PlanModel } from '@/api/platform'
+import { platform, platformError, type Customer, type License, type LicenseAction, type PlanDetail, type PlanModel } from '@/api/platform'
 import AdminList from '@/components/admin/AdminList.vue'
 import AdminStatus from '@/components/admin/AdminStatus.vue'
 import LicenseIssueDrawer from '@/components/admin/LicenseIssueDrawer.vue'
@@ -74,8 +74,8 @@ watch(() => mode.value === 'detail' ? modelPlan.value?.id : undefined, async (id
   modelsLoading.value = Boolean(id)
   if (!id) return
   try {
-    const result = await platform.models(id)
-    if (current) modelLinks.value = result
+    const result = await platform.plan(id)
+    if (current) modelLinks.value = result.models
   } catch (issue) {
     if (current) modelsError.value = platformError(issue, 'Не удалось загрузить модели тарифа.')
   } finally {
@@ -83,8 +83,8 @@ watch(() => mode.value === 'detail' ? modelPlan.value?.id : undefined, async (id
   }
 })
 
-function onModelAttached(link: PlanModel) {
-  modelLinks.value = [...modelLinks.value.filter(item => item.id !== link.id), link]
+function onModelAttached(updated: PlanDetail) {
+  modelLinks.value = updated.models
   modelsError.value = ''
   modelNotice.value = 'Модель подключена к тарифу.'
   attachingModel.value = false
@@ -332,6 +332,7 @@ function openInvite() {
             <li v-for="{ modelCatalogItem: model } in modelLinks" :key="model.id" class="admin-cell">
               <AppIcon :icon="Cube" size="lg" />
               <span><strong>{{ model.name }}</strong><small>{{ model.externalModelId }}</small></span>
+              <AdminStatus v-if="model.status !== 'active'" state="inactive" label="Неактивна" />
             </li>
           </ul>
           <AppDetailState v-else compact :icon="Cube" title="Модели ещё не подключены" />
@@ -339,7 +340,7 @@ function openInvite() {
         <template v-if="modelPlan">
           <p class="admin-hint admin-hint--icon"><AppIcon :icon="Info" size="sm" />Тариф {{ modelPlan.name }} · применяется ко всем его лицензиям</p>
           <AppButton variant="white" class="admin-section-action" :disabled="!modelPlan.isActive || modelsLoading"
-            @click="attachingModel = true">Подключить к тарифу</AppButton>
+            @click="attachingModel = true">Добавить комплекс</AppButton>
         </template>
         <p v-if="modelNotice" class="admin-feedback" role="status">{{ modelNotice }}</p>
       </section>
@@ -404,5 +405,5 @@ function openInvite() {
     @close="issuing = false" @issued="onIssued" />
   <ModelAttachDrawer :open="attachingModel" :plans="[]" :fixed-plan="modelPlan"
     :context="customer && modelPlan ? customer.name + ' / Тариф ' + modelPlan.name : undefined"
-    @close="attachingModel = false" @attached="(_, link) => onModelAttached(link)" />
+    @close="attachingModel = false" @attached="onModelAttached" />
 </template>
